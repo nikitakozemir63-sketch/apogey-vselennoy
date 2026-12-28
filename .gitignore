@@ -1,0 +1,13 @@
+# Кеш Python
+__pycache__/
+*.pyc
+
+# Локальные сохранения и рекорды игрока
+*_save.json
+*_highscore.json
+
+# Артефакты сборки exe
+build/
+dist/
+dist_release/
+*.spec
