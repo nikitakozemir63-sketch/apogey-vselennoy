@@ -439,6 +439,18 @@ BOSS_HIT_BOX = {
     "worm": (46.0, 30.0, 40.0),
 }
 
+
+def _worm_head_armored(e):
+    """«Червь»: пока жив хотя бы один сегмент, голова неуязвима и пропускает пули.
+
+    Последний оставшийся сегмент висит вплотную под головой и попадает в её
+    хитбокс, поэтому пули не должны гаснуть о голову — иначе сегмент не
+    достать и босса нельзя добить.
+    """
+    return (e.kind == "boss" and getattr(e, "boss_type", "") == "worm"
+            and any(not s.dead for s in getattr(e, "segments", [])))
+
+
 POWERUP_COLORS = {
     "rapid": YELLOW,
     "double": CYAN,
@@ -1694,7 +1706,7 @@ class Bullet:
         if self.friendly and self.homing > 0 and targets:
             best, best_d = None, 1e18
             for e in targets:
-                if e.dead or e in self.hits:
+                if e.dead or e in self.hits or _worm_head_armored(e):
                     continue
                 d = (e.x - self.x) ** 2 + (e.y - self.y) ** 2
                 if d < best_d:
@@ -6253,8 +6265,11 @@ class Game:
         # их модели лежат внутри его хитбокса, иначе пули всегда попадали бы в босса
         # (а у «Червя» — в неуязвимую голову) и сломать придатки было бы нельзя.
         attach_kinds = ("bay", "turret", "turret_ult", "worm_seg")
+        # Неуязвимая голова «Червя» не перехватывает пули: последний сегмент
+        # сидит в её хитбоксе, и пуля должна пройти сквозь голову до сегмента.
         target_order = ([e for e in self.enemies if e.kind in attach_kinds]
-                        + [e for e in self.enemies if e.kind not in attach_kinds])
+                        + [e for e in self.enemies if e.kind not in attach_kinds
+                           and not _worm_head_armored(e)])
 
         # пули игрока по астероидам и врагам (у босса попадание по всей модели, см. hit_test)
         for b in self.p_bullets:
@@ -6357,11 +6372,9 @@ class Game:
     def hit_enemy(self, e, dmg):
         if e.dead:
             return
-        if e.kind == "boss" and getattr(e, "boss_type", "") == "worm":
-            segs = getattr(e, "segments", [])
-            if any(not s.dead for s in segs):
-                # пока живы сегменты (включая дополнительные), голова «Червя» неуязвима
-                return
+        if _worm_head_armored(e):
+            # пока живы сегменты (включая дополнительные), голова «Червя» неуязвима
+            return
         if e.kind == "boss" and getattr(e, "boss_type", "") == "cerberus" and getattr(e, "enraged", False):
             dmg = dmg * 1.5
         sh = getattr(e, "shield_hp", 0.0)
@@ -6405,7 +6418,7 @@ class Game:
         while jumps > 0:
             nxt, best = None, CHAIN_RADIUS * CHAIN_RADIUS
             for e in self.enemies:
-                if e.dead or e in used:
+                if e.dead or e in used or _worm_head_armored(e):
                     continue
                 d = (e.x - cur.x) ** 2 + (e.y - cur.y) ** 2
                 if d <= best:
