@@ -1,4 +1,4 @@
-# Звёздный патруль
+# Апогей Вселенной
 
 Аркадный космический шутер на Python + pygame: вертикальный скролл-шутер с волнами врагов, боссами, магазином, прокачкой, активными способностями и двумя видами боя — 2D и 2.5D («Панорамный визор»).
 
@@ -6,13 +6,13 @@
 
 ## Скачать готовую игру (Windows 10/11, 64 бит)
 
-Установка и Python не нужны: распакуйте архив и запустите `ZvezdnyiPatrul.exe`.
+Установка и Python не нужны: распакуйте архив и запустите `ApogeyVselennoy.exe`.
 
-- **[ZvezdnyiPatrul_v1.0.zip](https://github.com/nikitakozemir63-sketch/zvezdnyi-patrul/releases/download/v1.0/ZvezdnyiPatrul_v1.0.zip)** — архив с игрой, инструкцией и иконкой (рекомендуется);
-- [ZvezdnyiPatrul.exe](https://github.com/nikitakozemir63-sketch/zvezdnyi-patrul/releases/download/v1.0/ZvezdnyiPatrul.exe) — игра одним файлом;
-- [все релизы](https://github.com/nikitakozemir63-sketch/zvezdnyi-patrul/releases).
+- **[ApogeyVselennoy_v1.0.zip](https://github.com/nikitakozemir63-sketch/apogey-vselennoy/releases/download/v1.0/ApogeyVselennoy_v1.0.zip)** — архив с игрой, инструкцией и иконкой (рекомендуется);
+- [ApogeyVselennoy.exe](https://github.com/nikitakozemir63-sketch/apogey-vselennoy/releases/download/v1.0/ApogeyVselennoy.exe) — игра одним файлом;
+- [все релизы](https://github.com/nikitakozemir63-sketch/apogey-vselennoy/releases).
 
-Архив также лежит в репозитории: [`release/ZvezdnyiPatrul_v1.0.zip`](release/ZvezdnyiPatrul_v1.0.zip).
+Архив также лежит в репозитории: [`release/ApogeyVselennoy_v1.0.zip`](release/ApogeyVselennoy_v1.0.zip).
 
 Если Windows SmartScreen покажет предупреждение — «Подробнее» → «Выполнить в любом случае» (файл собран из открытого кода игры, просто без цифровой подписи).
 
@@ -24,8 +24,8 @@
 |---|---|
 | Движение | стрелки или W A S D |
 | Огонь | ПРОБЕЛ (удерживайте) |
-| Аварийный залп | E (если куплен в магазине) |
-| Стазис | F (если куплен в магазине) |
+| Способность слота 1 | E (выберите две способности в меню «Персонаж») |
+| Способность слота 2 | F (по умолчанию — «Аварийный залп» и «Стазис») |
 | Смена оружия | TAB (если есть второй ствол) |
 | Пауза / продолжить | P или ESC |
 | Звук вкл/выкл | M |
@@ -41,8 +41,8 @@
 |---|---|
 | Движение | левый стик или крестовина (D-pad) |
 | Огонь | A (удерживайте) |
-| Аварийный залп | B |
-| Стазис | X |
+| Способность слота 1 | B |
+| Способность слота 2 | X |
 | Смена оружия | Y, LB или RB |
 | Пауза | Start или Back (в бою) |
 
@@ -50,7 +50,7 @@
 
 ## Сохранения
 
-В собранной версии профили, монеты, покупки, рекорды и настройки хранятся в `%APPDATA%\ZvezdnyiPatrul\space_shooter_save.json`. Файл создаётся автоматически. Чтобы начать с чистого листа — закройте игру и удалите этот файл (или создайте новый профиль в меню «ПРОФИЛИ»).
+В собранной версии профили, монеты, покупки, рекорды и настройки хранятся в `%APPDATA%\ApogeyVselennoy\space_shooter_save.json`. Файл создаётся автоматически. Если вы играли в прежнюю версию игры, сохранения перенесутся в новую папку автоматически при первом запуске. Чтобы начать с чистого листа — закройте игру и удалите этот файл (или создайте новый профиль в меню «ПРОФИЛИ»).
 
 ## Запуск из исходников
 
@@ -70,12 +70,12 @@ pip install pyinstaller
 python build_release.py
 ```
 
-Скрипт собирает `ZvezdnyiPatrul.exe` и архив в `dist_release/`, используя иконку `space_shooter_icon.ico` и встраивая `space_shooter_icon.png`.
+Скрипт собирает `ApogeyVselennoy.exe` и архив `ApogeyVselennoy_v1.0.zip` в `dist_release/`, используя иконку `space_shooter_icon.ico` и встраивая `space_shooter_icon.png`.
 
 ## Состав репозитория
 
 - `space_shooter.py` — исходный код игры;
-- `release/ZvezdnyiPatrul_v1.0.zip` — готовая сборка для Windows;
+- `release/ApogeyVselennoy_v1.0.zip` — готовая сборка для Windows;
 - `build_release.py` — скрипт сборки exe;
 - `make_icon.py` — генератор иконки;
 - `space_shooter_icon.ico`, `space_shooter_icon.png` — иконки;

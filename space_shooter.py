@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-«Звёздный патруль» — небольшой космический шутер на pygame.
+«Апогей Вселенной» — небольшой космический шутер на pygame.
 
 Управление:
     ← →  или  A D      движение влево-вправо
@@ -32,6 +32,8 @@ import os
 import random
 import shutil
 import sys
+import time
+import traceback
 
 # Скрытый режим самопроверки готовой сборки: exe --smoke (без окна, код выхода 0/1)
 SMOKE_TEST = "--smoke" in sys.argv
@@ -65,8 +67,12 @@ def _resource_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+APP_DIR_NAME = "ApogeyVselennoy"
+LEGACY_APP_DIR_NAME = "ZvezdnyiPatrul"
+
+
 def _data_dir():
-    """Папка сохранений: в собранной версии — %APPDATA%\\ZvezdnyiPatrul, в исходниках — рядом с игрой."""
+    """Папка сохранений: в собранной версии — %APPDATA%\\ApogeyVselennoy, в исходниках — рядом с игрой."""
     override = os.environ.get("SPACE_SHOOTER_DATA_DIR")
     if override:
         try:
@@ -79,7 +85,7 @@ def _data_dir():
             base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
         else:
             base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-        path = os.path.join(base, "ZvezdnyiPatrul")
+        path = os.path.join(base, APP_DIR_NAME)
         try:
             os.makedirs(path, exist_ok=True)
         except OSError:
@@ -89,20 +95,29 @@ def _data_dir():
 
 
 def _migrate_legacy_saves(data_dir):
-    """Один раз переносит сохранения, лежавшие рядом с exe, в папку данных."""
+    """Один раз переносит сохранения из старой папки игры и из папки рядом с exe."""
     if not getattr(sys, "frozen", False):
         return
-    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-    if os.path.abspath(exe_dir) == os.path.abspath(data_dir):
-        return
-    for name in ("space_shooter_save.json", "space_shooter_highscore.json"):
-        src = os.path.join(exe_dir, name)
-        dst = os.path.join(data_dir, name)
-        if os.path.exists(src) and not os.path.exists(dst):
-            try:
-                shutil.copy2(src, dst)
-            except OSError:
-                pass
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    # сначала старая папка данных «Звёздного патруля» (там сохранения старых сборок),
+    # затем — папка рядом с exe (самые первые версии игры)
+    sources = [os.path.join(base, LEGACY_APP_DIR_NAME),
+               os.path.dirname(os.path.abspath(sys.executable))]
+    data_abs = os.path.abspath(data_dir)
+    for src_dir in sources:
+        if os.path.abspath(src_dir) == data_abs:
+            continue
+        for name in ("space_shooter_save.json", "space_shooter_highscore.json"):
+            src = os.path.join(src_dir, name)
+            dst = os.path.join(data_dir, name)
+            if os.path.exists(src) and not os.path.exists(dst):
+                try:
+                    shutil.copy2(src, dst)
+                except OSError:
+                    pass
 
 
 BASE_DIR = _resource_dir()
@@ -110,6 +125,7 @@ DATA_DIR = _data_dir()
 _migrate_legacy_saves(DATA_DIR)
 HIGHSCORE_FILE = os.path.join(DATA_DIR, "space_shooter_highscore.json")
 PROFILE_FILE = os.path.join(DATA_DIR, "space_shooter_save.json")
+CRASH_LOG_FILE = os.path.join(DATA_DIR, "crash_log.txt")
 
 # ---------------------------------------------------------------------------
 # Широкое поле, окно и нативный рендер
@@ -205,6 +221,24 @@ def ly_of(py):
 def set_render(scale=1.0, ox=0.0, oy=0.0):
     st = pg._ss_render
     st.scale, st.ox, st.oy = float(scale), float(ox), float(oy)
+
+
+def _pump_events():
+    """Неблокирующая подкачка очереди событий: окно Windows остаётся отзывчивым
+    во время долгих операций (сборка кэшей, синтез звуков, градиенты больших фонов)."""
+    try:
+        pg.event.pump()
+    except Exception:
+        pass
+
+
+def _append_crash_log(text):
+    """Дописывает запись о сбое в crash_log.txt рядом с сохранениями (не роняет игру)."""
+    try:
+        with open(CRASH_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(text.rstrip() + "\n\n")
+    except OSError:
+        pass
 
 
 if not hasattr(pg.draw, "_ss_wrapped"):
@@ -711,6 +745,31 @@ SHOP_CATS = {
     "cosmetic": dict(name="КОСМЕТИКА", color=(255, 130, 200)),
 }
 
+# Разделы магазина (5 вкладок): пассивные навыки; маяки, астероиды, порталы;
+# активные навыки; оружие; косметика. Внутри раздела товары сохраняют свой цвет редкости.
+SHOP_TAB_ORDER = ("passive", "utility", "active", "weapon", "cosmetic")
+SHOP_TABS = {
+    "passive": dict(name="ПАССИВНЫЕ НАВЫКИ", color=(170, 185, 215),
+                    cats=("common", "rare", "epic")),
+    "utility": dict(name="МАЯКИ, АСТЕРОИДЫ, ПОРТАЛЫ", color=(120, 220, 190),
+                    cats=("interactive", "asteroid")),
+    "active": dict(name="АКТИВНЫЕ НАВЫКИ", color=(255, 200, 70),
+                   cats=("legendary",)),
+    "weapon": dict(name="ОРУЖИЕ", color=(255, 185, 100),
+                   cats=("weapon",)),
+    "cosmetic": dict(name="КОСМЕТИКА", color=(255, 130, 200),
+                     cats=("cosmetic",)),
+}
+
+
+def shop_item_tab(item):
+    """Раздел магазина (вкладка) для товара."""
+    icat = item.get("cat")
+    for tab, spec in SHOP_TABS.items():
+        if icat in spec["cats"]:
+            return tab
+    return SHOP_TAB_ORDER[0]
+
 # Лимиты уровней улучшения по редкости: обычные — 6, редкие — 4, эпические — 2.
 SHOP_MAX = {"common": 6, "rare": 4, "epic": 2}
 
@@ -829,6 +888,21 @@ SHOP = [
     dict(key="act_stasis", cat="legendary", name="Стазис",
          desc="Активная способность: замедляет врагов и их пули почти вдвое на 4 с. Перезарядка 40 с",
          max=1, prices=(1100,)),
+    dict(key="act_shell", cat="legendary", name="Панцирь",
+         desc="Активная способность: на 5 с поднимает вокруг корабля купол — отталкивает врагов и гасит их снаряды. Перезарядка 45 с",
+         max=1, prices=(1300,)),
+    dict(key="act_reservoir", cat="legendary", name="Резервуар",
+         desc="Активная способность: на 8 с бесконечные патроны и никакой перезарядки. Перезарядка 50 с",
+         max=1, prices=(1500,)),
+    dict(key="act_repair", cat="legendary", name="Ремкомплект",
+         desc="Активная способность: мгновенно восстанавливает до 50% здоровья и весь щит. Перезарядка 40 с",
+         max=1, prices=(1700,)),
+    dict(key="act_illusions", cat="legendary", name="Иллюзии",
+         desc="Активная способность: две иллюзорные копии корабля на 7 с отвлекают врагов на себя и не наносят урона. Перезарядка 45 с",
+         max=1, prices=(2000,)),
+    dict(key="act_mind", cat="legendary", name="Игры разума",
+         desc="Активная способность: копия корабля на 10 с стреляет с тем же уроном, что и вы, и принимает на себя вражеские снаряды. Перезарядка 55 с",
+         max=1, prices=(2400,)),
     # --- косметика: скины ---
     dict(key="skin_red", cat="cosmetic", name="Скин «Алый страж»",
          desc="Красная раскраска корабля. Нажмите ещё раз, чтобы снять",
@@ -839,6 +913,40 @@ SHOP = [
     dict(key="skin_gold", cat="cosmetic", name="Скин «Золотой»",
          desc="Золотая раскраска корабля. Нажмите ещё раз, чтобы снять",
          max=1, prices=(1800,), skin="gold"),
+    dict(key="skin_cobalt", cat="cosmetic", name="Скин «Сапфир»",
+         desc="Новый корпус: синий перехватчик с крыльями-иглами и фортами под пушки. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2000,), skin="cobalt"),
+    dict(key="skin_venom", cat="cosmetic", name="Скин «Скорпион»",
+         desc="Новый корпус: зелёный истребитель с двумя клешнями-орудиями. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2200,), skin="venom"),
+    dict(key="skin_crimson", cat="cosmetic", name="Скин «Кардинал»",
+         desc="Новый корпус: красный тяжёлый штурмовик с двумя двигателями. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2600,), skin="crimson"),
+    dict(key="skin_violet", cat="cosmetic", name="Скин «Призрак»",
+         desc="Новый корпус: фиолетовый стелс-дельта-планер с гнёздами под пушки. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2800,), skin="violet"),
+    dict(key="skin_solar", cat="cosmetic", name="Скин «Фараон»",
+         desc="Новый корпус: золотой мантус с бирюзовыми акцентами. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(3200,), skin="solar"),
+    # --- косметика: карты боя (фон локации для 2D и 2.5D) ---
+    dict(key="map_mars", cat="cosmetic", name="Карта «Ржавый Марс»",
+         desc="Карта боя: красные дюны, две луны и пыльные вихри. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2200,), map="mars"),
+    dict(key="map_galaxy", cat="cosmetic", name="Карта «Водоворот»",
+         desc="Карта боя: спиральная галактика с персиково-розовым ядром и звёздной пылью. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2400,), map="galaxy"),
+    dict(key="map_ice", cat="cosmetic", name="Карта «Ледяные гиганты»",
+         desc="Карта боя: бирюзовые планеты, полярные сияния и ледяные кристаллы. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2600,), map="ice"),
+    dict(key="map_planets", cat="cosmetic", name="Карта «Парад планет»",
+         desc="Карта боя: солнце, Юпитер, Сатурн с кольцами, Земля, Марс и ледяные гиганты. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(2800,), map="planets"),
+    dict(key="map_cliffs", cat="cosmetic", name="Карта «Мшистые утёсы»",
+         desc="Карта боя: закатное небо чужой планеты, парящие миры и зелёные уступы скал. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(3200,), map="cliffs"),
+    dict(key="map_rings", cat="cosmetic", name="Карта «Кольца Сатурна»",
+         desc="Карта боя: полёт сквозь ледяные кольца огромного газового гиганта. Нажмите ещё раз, чтобы снять",
+         max=1, prices=(3600,), map="rings"),
     # --- вид боя 2.5D: открывается один раз, дальше переключается свободно ---
     dict(key="view_25d", cat="cosmetic", name="Панорамный визор",
          desc="Открывает вид боя 2.5D (псевдо-3D). Переключать можно здесь, в «Настройках» или на главном экране",
@@ -847,22 +955,796 @@ SHOP = [
 
 SKINS = {
     "default": dict(
+        name="Базовый", shape="classic",
         hull=(228, 238, 250), shade=(150, 175, 205), wing=(78, 122, 175), wing_hi=(120, 170, 225),
         cockpit=(70, 205, 255), cockpit_hi=(215, 250, 255),
     ),
     "red": dict(
+        name="«Алый страж»", shape="classic",
         hull=(252, 228, 220), shade=(196, 138, 126), wing=(188, 66, 58), wing_hi=(236, 112, 92),
         cockpit=(255, 186, 92), cockpit_hi=(255, 240, 200),
     ),
     "emerald": dict(
+        name="«Изумруд»", shape="classic",
         hull=(226, 250, 232), shade=(130, 190, 156), wing=(58, 148, 100), wing_hi=(100, 200, 148),
         cockpit=(190, 255, 170), cockpit_hi=(240, 255, 230),
     ),
     "gold": dict(
+        name="«Золотой»", shape="classic",
         hull=(255, 244, 208), shade=(208, 172, 96), wing=(190, 138, 40), wing_hi=(242, 200, 96),
         cockpit=(120, 220, 255), cockpit_hi=(240, 252, 255),
     ),
+    # --- новые скины: собственные силуэты корпуса и отдельные форты под пушки ---
+    "cobalt": dict(
+        name="«Сапфир»", shape="cobalt",
+        hull=(72, 126, 212), shade=(32, 60, 132), wing=(38, 90, 182), wing_hi=(122, 186, 252),
+        cockpit=(255, 196, 80), cockpit_hi=(255, 246, 204),
+        accent=(124, 234, 255), trim=(208, 224, 246),
+        flame=(70, 150, 255), flame_hi=(220, 244, 255),
+        gun_anchor=(9, 1), gun_rail=(124, 234, 255), gun_frame=(150, 204, 250),
+    ),
+    "crimson": dict(
+        name="«Кардинал»", shape="crimson",
+        hull=(238, 92, 78), shade=(148, 32, 38), wing=(186, 40, 44), wing_hi=(255, 122, 100),
+        cockpit=(255, 162, 56), cockpit_hi=(255, 238, 184),
+        accent=(255, 208, 120), trim=(214, 220, 232),
+        flame=(255, 120, 60), flame_hi=(255, 232, 150),
+        gun_anchor=(13, 0), gun_rail=(255, 208, 120), gun_frame=(214, 220, 232),
+    ),
+    "venom": dict(
+        name="«Скорпион»", shape="venom",
+        hull=(154, 196, 84), shade=(70, 106, 42), wing=(48, 128, 72), wing_hi=(124, 226, 126),
+        cockpit=(255, 198, 70), cockpit_hi=(255, 246, 192),
+        accent=(248, 180, 62), trim=(44, 82, 52),
+        flame=(140, 240, 90), flame_hi=(236, 255, 190),
+        gun_anchor=(12, 7), gun_rail=(248, 180, 62), gun_frame=(248, 180, 62),
+    ),
+    "violet": dict(
+        name="«Призрак»", shape="violet",
+        hull=(134, 90, 202), shade=(60, 36, 122), wing=(90, 56, 162), wing_hi=(182, 142, 248),
+        cockpit=(255, 124, 224), cockpit_hi=(255, 218, 252),
+        accent=(98, 232, 255), trim=(72, 50, 130),
+        flame=(180, 120, 255), flame_hi=(240, 220, 255),
+        gun_anchor=(8, 2), gun_rail=(98, 232, 255), gun_frame=(132, 196, 248),
+    ),
+    "solar": dict(
+        name="«Фараон»", shape="solar",
+        hull=(250, 214, 112), shade=(176, 124, 42), wing=(204, 146, 38), wing_hi=(255, 232, 138),
+        cockpit=(80, 232, 224), cockpit_hi=(220, 255, 250),
+        accent=(52, 178, 166), trim=(255, 246, 208),
+        flame=(90, 232, 216), flame_hi=(236, 255, 248),
+        gun_anchor=(10, 0), gun_rail=(52, 178, 166), gun_frame=(255, 246, 208),
+    ),
 }
+
+# порядок скинов в меню «Персонаж» (в магазине те же, что куплены)
+SKIN_ORDER = ["default", "red", "emerald", "gold", "cobalt", "crimson", "venom", "violet", "solar"]
+
+
+def profile_skin_list(prof):
+    """Доступные игроку скины: базовый + купленные в магазине."""
+    shop = (prof or {}).get("shop") or {}
+    out = ["default"]
+    for sk in SKIN_ORDER:
+        if sk != "default" and shop.get("skin_" + sk, 0) > 0:
+            out.append(sk)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Карты боя (косметические локации): фон для 2D и тема неба/пола для 2.5D.
+# ---------------------------------------------------------------------------
+MAP_ORDER = ("default", "galaxy", "planets", "cliffs", "rings", "mars", "ice")
+MAPS = {
+    "default": dict(name="Открытый космос", color=(120, 170, 225),
+                    desc="Стандартное звёздное поле"),
+    "galaxy": dict(name="Водоворот", color=(236, 150, 210),
+                   desc="Спиральная галактика: персиково-розовое ядро, фиолетово-синие рукава и звёздная пыль"),
+    "planets": dict(name="Парад планет", color=(255, 200, 90),
+                    desc="Солнце, полосатый Юпитер, Сатурн с кольцами, Земля, Марс и ледяные гиганты"),
+    "cliffs": dict(name="Мшистые утёсы", color=(120, 210, 110),
+                   desc="Закатное небо чужой планеты, парящие миры и зелёные уступы скал"),
+    "rings": dict(name="Кольца Сатурна", color=(150, 200, 255),
+                  desc="Полёт сквозь ледяные кольца огромного газового гиганта"),
+    "mars": dict(name="Ржавый Марс", color=(240, 120, 70),
+                 desc="Красные дюны, две луны и пыльные вихри"),
+    "ice": dict(name="Ледяные гиганты", color=(120, 230, 250),
+                desc="Бирюзовые планеты, полярные сияния и ледяные кристаллы"),
+}
+
+_map_bg_cache = {}
+
+
+def profile_map_list(prof):
+    """Доступные игроку карты: базовая + купленные в магазине."""
+    shop = (prof or {}).get("shop") or {}
+    out = ["default"]
+    for mid in MAP_ORDER:
+        if mid != "default" and shop.get("map_" + mid, 0) > 0:
+            out.append(mid)
+    return out
+
+
+def _map_grad(surf, rect, stops):
+    """Вертикальный градиент внутри прямоугольника: stops = [(pos 0..1, (r,g,b)), ...].
+    Заливаем по физическим строкам через surf.fill: обёрнутый pg.draw.line при дробном
+    масштабе рендера округляет каждую строку и оставляет 1-px чёрные пропуски."""
+    px0, py0 = rx(rect[0]), ry(rect[1])
+    px1, py1 = rx(rect[0] + rect[2]), ry(rect[1] + rect[3])
+    w, h = max(1, px1 - px0), max(1, py1 - py0)
+    for i in range(h):
+        if (i & 0xFF) == 0:
+            _pump_events()
+        f = i / float(max(1, h - 1))
+        c = stops[-1][1]
+        for j in range(len(stops) - 1):
+            p0, c0 = stops[j]
+            p1, c1 = stops[j + 1]
+            if p0 <= f <= p1:
+                k = (f - p0) / float(max(1e-6, p1 - p0))
+                c = (int(c0[0] + (c1[0] - c0[0]) * k),
+                     int(c0[1] + (c1[1] - c0[1]) * k),
+                     int(c0[2] + (c1[2] - c0[2]) * k))
+                break
+        surf.fill(c, (px0, py0 + i, w, 1))
+
+
+def _map_stars(surf, rect, count, seed, col=(170, 190, 230)):
+    rng = random.Random(seed)
+    x, y, w, h = rect
+    for _ in range(count):
+        sx = rng.uniform(x + 2, x + w - 2)
+        sy = rng.uniform(y + 2, y + h - 2)
+        r = rng.choice((1, 1, 2))
+        b = rng.uniform(0.45, 1.0)
+        pg.draw.circle(surf, (int(col[0] * b), int(col[1] * b), int(col[2] * b)),
+                       (int(sx), int(sy)), r)
+
+
+def _art_planet(surf, cx, cy, r, base, shade, bands=(), ring_col=None, ring_tilt=0.36,
+                ring_w=2, hi_col=None):
+    """Пиксель-арт планета: шар с полосами, тенью-полумесяцем, бликом и кольцом."""
+    r = max(2.0, float(r))
+    rx_, ry_ = r * 1.95, r * ring_tilt
+    if ring_col:
+        pg.draw.ellipse(surf, ring_col, (int(cx - rx_), int(cy - ry_),
+                                         max(1, int(rx_ * 2)), max(1, int(ry_ * 2))), max(1, ring_w))
+    pg.draw.circle(surf, base, (int(cx), int(cy)), int(round(r)))
+    for dy_f, bh_f, bcol in bands:
+        dy = dy_f * r
+        if abs(dy) >= r:
+            continue
+        hw = math.sqrt(max(0.0, r * r - dy * dy))
+        bh = max(1.0, bh_f * r)
+        pg.draw.ellipse(surf, bcol, (int(cx - hw), int(cy + dy - bh * 0.5),
+                                     max(1, int(hw * 2)), max(1, int(bh))))
+    pts = [(cx, cy - r)]
+    for i in range(1, 7):
+        a = -math.pi / 2 + i * math.pi / 6
+        pts.append((cx + math.cos(a) * r, cy + math.sin(a) * r))
+    pts.append((cx, cy + r))
+    pg.draw.polygon(surf, shade, pts)
+    if hi_col:
+        pg.draw.ellipse(surf, hi_col, (int(cx - r * 0.62), int(cy - r * 0.66),
+                                       max(1, int(r * 0.5)), max(1, int(r * 0.28))))
+    if ring_col:
+        pg.draw.arc(surf, ring_col, (int(cx - rx_), int(cy - ry_),
+                                     max(1, int(rx_ * 2)), max(1, int(ry_ * 2))),
+                    0.35, 2.75, max(1, ring_w + 1))
+
+
+def _art_galaxy(surf, cx, cy, rx_, ry_, t=0.0, animated=False, dots=80):
+    """Спиральная галактика: слоистое ядро и две пунктирные спиральные ветви."""
+    for rr, col in ((1.0, (34, 24, 70)), (0.72, (64, 38, 110)), (0.46, (120, 66, 140)),
+                    (0.26, (226, 140, 150)), (0.15, (255, 196, 160)), (0.08, (255, 236, 206))):
+        pg.draw.ellipse(surf, col, (int(cx - rx_ * rr), int(cy - ry_ * rr),
+                                    max(1, int(rx_ * rr * 2)), max(1, int(ry_ * rr * 2))))
+    rot = t * 0.16 if animated else 0.0
+    for arm in range(2):
+        a0 = arm * math.pi + rot
+        for i in range(dots):
+            k = i / float(max(1, dots - 1))
+            ang = a0 + k * 2.9
+            rad = 0.16 + k
+            px = cx + math.cos(ang) * rx_ * rad * 0.92
+            py = cy + math.sin(ang) * ry_ * rad * 1.05
+            if k < 0.34:
+                c = (242, 168, 160) if k < 0.18 else (198, 112, 164)
+            elif k < 0.68:
+                c = (124, 84, 176)
+            else:
+                c = (58, 76, 150)
+            rr = 2 if (i % 9 == 0 and k < 0.78) else 1
+            pg.draw.circle(surf, c, (int(px), int(py)), rr)
+
+
+def _art_sun(surf, cx, cy, r, t=0.0, animated=False):
+    r = float(r) * (1.0 + (0.02 * math.sin(t * 2.2) if animated else 0.0))
+    for mult, col in ((2.4, (120, 54, 14)), (1.85, (190, 92, 18)), (1.45, (236, 128, 26))):
+        pg.draw.circle(surf, col, (int(cx), int(cy)), max(1, int(r * mult)))
+    pg.draw.circle(surf, (255, 168, 36), (int(cx), int(cy)), int(r))
+    pg.draw.circle(surf, (255, 206, 64), (int(cx), int(cy)), max(1, int(r * 0.78)))
+    pg.draw.circle(surf, (255, 238, 150), (int(cx), int(cy)), max(1, int(r * 0.46)))
+    for dx, dy, rr, col in ((-0.34, -0.18, 0.28, (236, 96, 26)), (0.22, 0.30, 0.22, (230, 84, 24)),
+                            (0.42, -0.34, 0.16, (246, 120, 34)), (-0.12, 0.44, 0.14, (244, 110, 30))):
+        pg.draw.circle(surf, col, (int(cx + dx * r), int(cy + dy * r)), max(1, int(rr * r)))
+
+
+def _map_scene_galaxy(surf, rect, t=0.0, animated=False):
+    x, y, w, h = rect
+    _map_grad(surf, (x, y, w, h), ((0.0, (4, 4, 16)), (0.55, (14, 10, 40)), (1.0, (28, 16, 62))))
+    _map_stars(surf, (x, y, w, h), 70, 1101, (150, 160, 220))
+    _art_galaxy(surf, x + w * 0.5, y + h * 0.46, w * 0.30, h * 0.24, t, animated)
+
+
+def _map_scene_planets(surf, rect, t=0.0, animated=False):
+    x, y, w, h = rect
+    _map_grad(surf, (x, y, w, h), ((0.0, (5, 7, 22)), (0.6, (10, 12, 36)), (1.0, (16, 14, 40))))
+    _map_stars(surf, (x, y, w, h), 60, 2202, (170, 185, 230))
+    m = min(w, h)
+    dr = (lambda ph: math.sin(t * 0.5 + ph) * h * 0.012) if animated else (lambda ph: 0.0)
+    _art_sun(surf, x + w * 0.88, y + h * 0.10 + dr(0.0), m * 0.16, t, animated)
+    _art_planet(surf, x + w * 0.14, y + h * 0.80 + dr(1.0), m * 0.125, (232, 164, 84), (156, 92, 46),
+                bands=((-0.5, 0.16, (246, 220, 176)), (-0.14, 0.18, (208, 116, 62)),
+                       (0.22, 0.16, (246, 216, 170)), (0.56, 0.2, (176, 98, 52))),
+                hi_col=(252, 224, 180))
+    _art_planet(surf, x + w * 0.62, y + h * 0.87 + dr(2.0), m * 0.08, (228, 190, 108), (168, 122, 58),
+                ring_col=(196, 190, 170), ring_tilt=0.34, ring_w=2, hi_col=(250, 232, 178))
+    _art_planet(surf, x + w * 0.28, y + h * 0.30 + dr(3.0), m * 0.055, (52, 112, 206), (28, 70, 150),
+                bands=((-0.25, 0.3, (72, 158, 92)), (0.35, 0.26, (86, 170, 100))), hi_col=(180, 220, 250))
+    _art_planet(surf, x + w * 0.20, y + h * 0.46 + dr(4.0), m * 0.038, (198, 86, 54), (128, 50, 38),
+                hi_col=(240, 160, 120))
+    _art_planet(surf, x + w * 0.44, y + h * 0.17 + dr(5.0), m * 0.028, (182, 164, 136), (120, 102, 82))
+    _art_planet(surf, x + w * 0.84, y + h * 0.80 + dr(6.0), m * 0.05, (122, 196, 228), (64, 120, 168),
+                hi_col=(206, 240, 252))
+    _art_planet(surf, x + w * 0.95, y + h * 0.88 + dr(7.0), m * 0.042, (86, 158, 214), (44, 92, 150),
+                hi_col=(190, 230, 250))
+
+
+def _map_scene_cliffs(surf, rect, t=0.0, animated=False):
+    x, y, w, h = rect
+    horizon = y + h * 0.66
+    _map_grad(surf, (x, y, w, max(1, int(horizon - y))),
+              ((0.0, (14, 8, 38)), (0.45, (58, 28, 88)), (0.78, (148, 58, 110)), (1.0, (238, 112, 118))))
+    _map_grad(surf, (x, int(horizon), w, max(1, int(y + h - horizon))),
+              ((0.0, (44, 34, 62)), (0.45, (24, 20, 42)), (1.0, (10, 8, 20))))
+    _map_stars(surf, (x, y, w, int((horizon - y) * 0.55)), 48, 3303, (210, 190, 240))
+    m = min(w, h)
+    dr = (lambda ph: math.sin(t * 0.6 + ph) * h * 0.012) if animated else (lambda ph: 0.0)
+    for fx, fy, fr, base, shade, hi in ((0.12, 0.16, 0.075, (146, 86, 196), (84, 46, 136), (214, 160, 240)),
+                                        (0.33, 0.10, 0.045, (86, 168, 220), (44, 96, 152), (190, 232, 252)),
+                                        (0.52, 0.20, 0.050, (238, 148, 62), (170, 88, 36), (255, 214, 140)),
+                                        (0.82, 0.09, 0.042, (214, 72, 104), (140, 36, 70), (255, 164, 176)),
+                                        (0.94, 0.20, 0.070, (240, 132, 56), (170, 74, 34), (255, 206, 130))):
+        _art_planet(surf, x + fx * w, y + fy * h + dr(fx * 10), fr * m, base, shade, hi_col=hi)
+    base_y = int(horizon)
+    pg.draw.polygon(surf, (44, 24, 70), [
+        (x, base_y), (x + w * 0.10, base_y - h * 0.10), (x + w * 0.20, base_y - h * 0.04),
+        (x + w * 0.33, base_y - h * 0.14), (x + w * 0.44, base_y - h * 0.05),
+        (x + w * 0.58, base_y - h * 0.11), (x + w * 0.70, base_y - h * 0.03),
+        (x + w * 0.82, base_y - h * 0.12), (x + w * 0.93, base_y - h * 0.05),
+        (x + w, base_y - h * 0.08), (x + w, base_y), (x, base_y)])
+    pg.draw.polygon(surf, (28, 16, 52), [
+        (x, base_y), (x + w * 0.16, base_y - h * 0.05), (x + w * 0.30, base_y - h * 0.02),
+        (x + w * 0.50, base_y - h * 0.06), (x + w * 0.66, base_y - h * 0.02),
+        (x + w * 0.80, base_y - h * 0.055), (x + w, base_y - h * 0.03),
+        (x + w, base_y), (x, base_y)])
+    gy = int(y + h * 0.80)
+    _map_grad(surf, (x, gy, w, max(1, int(y + h - gy))),
+              ((0.0, (46, 32, 40)), (0.4, (30, 20, 28)), (1.0, (14, 10, 18))))
+    pg.draw.rect(surf, (56, 112, 62), (x, gy, w, max(3, int(h * 0.012))))
+    pg.draw.rect(surf, (98, 170, 80), (x, gy, w, max(1, int(h * 0.005))))
+    for side in (0, 1):
+        cw_ = w * 0.13
+        cx0 = x if side == 0 else x + w - cw_
+        ch_ = h * 0.24
+        top = gy - ch_ * 0.45
+        pg.draw.rect(surf, (40, 28, 36), (cx0, top, cw_, y + h - top))
+        sh_x = cx0 if side == 0 else cx0 + cw_ * 0.55
+        pg.draw.rect(surf, (28, 18, 26), (sh_x, top, cw_ * 0.45, y + h - top))
+        pg.draw.rect(surf, (60, 116, 60), (cx0, top, cw_, max(3, int(h * 0.012))))
+        pg.draw.rect(surf, (102, 176, 82), (cx0, top, cw_, max(1, int(h * 0.005))))
+        tx = cx0 + cw_ * 0.42
+        pg.draw.rect(surf, (58, 38, 28),
+                     (tx - max(1, w * 0.006), top - h * 0.09, max(2, w * 0.012), h * 0.09))
+        pg.draw.circle(surf, (44, 96, 58), (int(tx), int(top - h * 0.11)), max(2, int(m * 0.03)))
+        pg.draw.circle(surf, (64, 132, 72), (int(tx - m * 0.012), int(top - h * 0.125)),
+                       max(2, int(m * 0.022)))
+    for fx in (0.045, 0.93):
+        bw_ = w * 0.028
+        bx0 = x + w * fx
+        bh_ = h * 0.2
+        by0 = gy - bh_
+        pg.draw.rect(surf, (62, 44, 48), (bx0, by0, bw_, bh_))
+        pg.draw.rect(surf, (40, 28, 34), (bx0 + bw_ * 0.6, by0, bw_ * 0.4, bh_))
+        pg.draw.rect(surf, (84, 60, 56),
+                     (bx0 - bw_ * 0.2, by0 - max(2, h * 0.015), bw_ * 1.4, max(2, h * 0.018)))
+    pg.draw.rect(surf, (18, 12, 20), (x, int(y + h - max(2, h * 0.012)), w, max(2, int(h * 0.012))))
+    if not animated:
+        for i in range(6):
+            fx = x + w * ((0.15 + i * 0.14) % 1.0)
+            fy = y + h * (0.32 + 0.3 * ((i * 0.37) % 1.0))
+            pg.draw.circle(surf, (150, 196, 96), (int(fx), int(fy)), 1)
+
+
+def _map_scene_rings(surf, rect, t=0.0, animated=False):
+    x, y, w, h = rect
+    _map_grad(surf, (x, y, w, h), ((0.0, (4, 8, 24)), (0.55, (10, 18, 48)), (1.0, (18, 24, 62))))
+    _map_stars(surf, (x, y, w, h), 80, 4404, (170, 195, 240))
+    m = min(w, h)
+    cx, cy, r = x + w * 0.42, y + h * 0.36, m * 0.25
+    rx_, ry_ = r * 2.3, r * 0.7
+    for k, col, wd in ((1.0, (120, 140, 186), 1), (0.88, (208, 200, 176), 2), (0.72, (140, 160, 204), 1)):
+        pg.draw.ellipse(surf, col, (int(cx - rx_ * k), int(cy - ry_ * k),
+                                    max(1, int(rx_ * k * 2)), max(1, int(ry_ * k * 2))), wd)
+    _art_planet(surf, cx, cy, r, (198, 170, 118), (130, 100, 72),
+                bands=((-0.55, 0.1, (224, 204, 158)), (-0.2, 0.13, (168, 138, 98)),
+                       (0.18, 0.1, (226, 204, 158)), (0.55, 0.12, (150, 118, 84))),
+                hi_col=(240, 224, 184))
+    pg.draw.arc(surf, (208, 200, 176), (int(cx - rx_), int(cy - ry_),
+                                        max(1, int(rx_ * 2)), max(1, int(ry_ * 2))), 3.28, 6.14, 2)
+    rng = random.Random(4405)
+    for _ in range(26):
+        sx = x + rng.uniform(0, w)
+        sy = y + rng.uniform(0, h)
+        sz = max(1.0, m * rng.uniform(0.005, 0.013))
+        pg.draw.polygon(surf, (188, 220, 250),
+                        [(sx, sy - sz), (sx + sz, sy), (sx, sy + sz), (sx - sz * 0.7, sy)])
+        pg.draw.polygon(surf, (120, 168, 220), [(sx, sy - sz), (sx + sz, sy), (sx, sy + sz)])
+    _art_planet(surf, x + w * 0.86, y + h * 0.12, m * 0.035, (206, 214, 232), (130, 142, 168))
+
+
+def _map_scene_mars(surf, rect, t=0.0, animated=False):
+    x, y, w, h = rect
+    _map_grad(surf, (x, y, w, h), ((0.0, (16, 6, 14)), (0.45, (64, 20, 20)),
+                                   (0.78, (132, 52, 30)), (1.0, (172, 78, 38))))
+    _map_stars(surf, (x, y, w, int(h * 0.5)), 40, 5505, (255, 210, 180))
+    m = min(w, h)
+    sx_, sy_ = x + w * 0.22, y + h * 0.18
+    for rr, col in ((3.2, (88, 40, 24)), (2.2, (150, 76, 40)), (1.4, (226, 140, 84))):
+        pg.draw.circle(surf, col, (int(sx_), int(sy_)), max(1, int(m * 0.055 * rr)))
+    pg.draw.circle(surf, (255, 214, 164), (int(sx_), int(sy_)), max(1, int(m * 0.055)))
+    _art_planet(surf, x + w * 0.76, y + h * 0.16, m * 0.030, (176, 156, 146), (108, 92, 92))
+    _art_planet(surf, x + w * 0.88, y + h * 0.27, m * 0.018, (198, 178, 162), (128, 108, 102))
+    gy = int(y + h * 0.80)
+    pg.draw.polygon(surf, (92, 38, 26), [
+        (x, y + h), (x, gy + h * 0.02), (x + w * 0.18, gy - h * 0.03), (x + w * 0.36, gy + h * 0.015),
+        (x + w * 0.55, gy - h * 0.035), (x + w * 0.72, gy + h * 0.01), (x + w * 0.90, gy - h * 0.02),
+        (x + w, gy + h * 0.02), (x + w, y + h)])
+    pg.draw.polygon(surf, (64, 26, 22), [
+        (x, y + h), (x, gy + h * 0.07), (x + w * 0.22, gy + h * 0.045), (x + w * 0.40, gy + h * 0.08),
+        (x + w * 0.62, gy + h * 0.04), (x + w * 0.82, gy + h * 0.075), (x + w, gy + h * 0.05), (x + w, y + h)])
+    pg.draw.polygon(surf, (42, 16, 18), [
+        (x, y + h), (x, gy + h * 0.14), (x + w * 0.30, gy + h * 0.11), (x + w * 0.58, gy + h * 0.15),
+        (x + w * 0.82, gy + h * 0.12), (x + w, gy + h * 0.14), (x + w, y + h)])
+    for fx, fh, fw_ in ((0.08, 0.13, 0.035), (0.84, 0.10, 0.028)):
+        bx0 = x + w * fx
+        pg.draw.rect(surf, (86, 34, 24), (bx0, gy - h * fh, w * fw_, h * fh))
+        pg.draw.rect(surf, (54, 22, 20), (bx0 + w * fw_ * 0.55, gy - h * fh, w * fw_ * 0.45, h * fh))
+
+
+def _map_scene_ice(surf, rect, t=0.0, animated=False):
+    x, y, w, h = rect
+    _map_grad(surf, (x, y, w, h), ((0.0, (4, 12, 26)), (0.5, (8, 32, 56)), (1.0, (18, 62, 92))))
+    _map_stars(surf, (x, y, w, h), 70, 6606, (180, 230, 250))
+    m = min(w, h)
+    dr = (lambda ph: math.sin(t * 0.5 + ph) * h * 0.012) if animated else (lambda ph: 0.0)
+    for i, col in enumerate(((74, 220, 210), (130, 150, 250))):
+        pts = []
+        for k in range(13):
+            px = x + w * (k / 12.0)
+            py = y + h * (0.07 + 0.035 * i) + math.sin(
+                k * 0.9 + i * 1.7 + (t * 0.6 if animated else 0.0)) * h * 0.03
+            pts.append((px, py))
+        for a, b in zip(pts, pts[1:]):
+            pg.draw.line(surf, col, a, b, max(2, int(h * 0.012)))
+    _art_planet(surf, x + w * 0.14, y + h * 0.78 + dr(0.4), m * 0.125, (74, 176, 216), (34, 102, 152),
+                bands=((-0.4, 0.16, (150, 222, 242)), (0.05, 0.14, (64, 156, 200)),
+                       (0.5, 0.16, (132, 208, 236))), hi_col=(212, 244, 255))
+    _art_planet(surf, x + w * 0.84, y + h * 0.22 + dr(1.2), m * 0.07, (140, 196, 232), (74, 126, 172),
+                ring_col=(210, 236, 252), ring_tilt=0.34, ring_w=2, hi_col=(232, 248, 255))
+    _art_planet(surf, x + w * 0.58, y + h * 0.16 + dr(2.1), m * 0.036, (92, 202, 222), (44, 124, 152),
+                hi_col=(210, 250, 255))
+    rng = random.Random(6607)
+    for side in (0, 1):
+        for j in range(4):
+            bx = x + (w * (0.03 + j * 0.035) if side == 0 else w * (0.97 - j * 0.035))
+            bh = m * rng.uniform(0.06, 0.14)
+            bw = max(2.0, m * 0.026)
+            base_y = y + h
+            pg.draw.polygon(surf, (148, 224, 244), [(bx, base_y - bh), (bx + bw, base_y), (bx - bw, base_y)])
+            pg.draw.polygon(surf, (92, 172, 212), [(bx, base_y - bh), (bx + bw, base_y), (bx, base_y)])
+
+
+def draw_map_scene(surf, rect, mid, t=0.0, animated=False):
+    """Рисует сцену карты боя в прямоугольнике rect (логические координаты)."""
+    r = pg.Rect(rect)
+    if mid == "galaxy":
+        _map_scene_galaxy(surf, r, t, animated)
+    elif mid == "planets":
+        _map_scene_planets(surf, r, t, animated)
+    elif mid == "cliffs":
+        _map_scene_cliffs(surf, r, t, animated)
+    elif mid == "rings":
+        _map_scene_rings(surf, r, t, animated)
+    elif mid == "mars":
+        _map_scene_mars(surf, r, t, animated)
+    elif mid == "ice":
+        _map_scene_ice(surf, r, t, animated)
+    else:
+        pg.draw.rect(surf, (8, 10, 24), r)
+
+
+def draw_map_anim(surf, rect, mid, t):
+    """Лёгкие анимированные детали поверх кэша фона карты (2D-бой)."""
+    x, y, w, h = pg.Rect(rect)
+    if mid == "galaxy":
+        cx, cy = x + w * 0.5, y + h * 0.46
+        rx_, ry_ = w * 0.30, h * 0.24
+        for j in range(18):
+            ang = t * 0.16 + j * math.tau / 18.0
+            rad = 0.34 + 0.05 * math.sin(t * 1.3 + j)
+            px = cx + math.cos(ang) * rx_ * rad
+            py = cy + math.sin(ang) * ry_ * rad
+            k = 0.55 + 0.45 * math.sin(t * 3.0 + j * 1.7)
+            pg.draw.circle(surf, (int(255 * k), int(190 * k), int(220 * k)), (int(px), int(py)), 2)
+    elif mid == "planets":
+        m = min(w, h)
+        k = 0.5 + 0.5 * math.sin(t * 2.0)
+        pg.draw.circle(surf, (255, 200, 90), (int(x + w * 0.88), int(y + h * 0.10)),
+                       int(m * 0.195 + 3 * k), 2)
+        for j in range(14):
+            sx = x + w * ((j * 0.137 + 0.05) % 1.0)
+            sy = y + h * ((j * 0.263 + 0.07) % 0.7)
+            b = 0.4 + 0.6 * abs(math.sin(t * 1.7 + j))
+            pg.draw.circle(surf, (int(220 * b), int(230 * b), 255), (int(sx), int(sy)), 1)
+    elif mid == "cliffs":
+        for i in range(10):
+            fx = x + w * ((0.12 + i * 0.087 + 0.035 * math.sin(t * 0.3 + i)) % 1.0)
+            fy = y + h * (0.28 + 0.34 * ((i * 0.37) % 1.0) + 0.04 * math.sin(t * 1.2 + i * 1.7))
+            a = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 3.0 + i * 1.3))
+            pg.draw.circle(surf, (int(90 + 130 * a), int(140 + 110 * a), int(50 + 70 * a)),
+                           (int(fx), int(fy)), 2 if a > 0.72 else 1)
+    elif mid == "rings":
+        for j in range(12):
+            sx = x + w * ((j * 0.097 + 0.03 + math.sin(t * 0.4 + j) * 0.012) % 1.0)
+            sy = y + h * ((j * 0.213 + 0.11 + 0.02 * math.sin(t * 0.7 + j * 2)) % 1.0)
+            b = 0.35 + 0.65 * abs(math.sin(t * 2.1 + j * 1.4))
+            pg.draw.circle(surf, (int(170 * b + 40), int(214 * b + 20), 255),
+                           (int(sx), int(sy)), 2 if b > 0.78 else 1)
+    elif mid == "mars":
+        for j in range(22):
+            sx = x + w * ((j * 0.071 + t * (0.016 + 0.006 * (j % 3))) % 1.0)
+            sy = y + h * (0.40 + 0.52 * ((j * 0.173) % 1.0) + 0.02 * math.sin(t + j))
+            k = 0.35 + 0.5 * abs(math.sin(t * 1.1 + j * 0.9))
+            pg.draw.circle(surf, (int(180 * k + 40), int(96 * k + 20), int(52 * k + 16)),
+                           (int(sx), int(sy)), 2 if j % 4 == 0 else 1)
+    elif mid == "ice":
+        for j in range(14):
+            sx = x + w * ((j * 0.113 + 0.04) % 1.0)
+            sy = y + h * ((j * 0.271 + t * 0.03 * (1 + j % 2)) % 1.0)
+            b = 0.3 + 0.7 * abs(math.sin(t * 1.9 + j * 1.3))
+            pg.draw.circle(surf, (int(140 * b + 40), int(220 * b + 20), int(240 * b + 10)),
+                           (int(sx), int(sy)), 1 if b < 0.7 else 2)
+
+
+def draw_map_preview(target, rect, mid, t=0.0):
+    """Мини-сцена карты для окна-превью: рисуем в буфер и блитим с обрезкой по rect."""
+    st = pg._ss_render
+    sc = max(1.0, float(st.scale))
+    old = (st.scale, st.ox, st.oy)
+    w_px = max(1, int(round(rect.width * sc)))
+    h_px = max(1, int(round(rect.height * sc)))
+    buf = pg.Surface((w_px, h_px)).convert()
+    st.scale, st.ox, st.oy = sc, 0.0, 0.0
+    try:
+        draw_map_scene(buf, pg.Rect(0, 0, rect.width, rect.height), mid, t, True)
+    finally:
+        st.scale, st.ox, st.oy = old
+    target.blit(buf, rp(rect.x, rect.y))
+
+
+def _get_map_bg2d(mid):
+    """Кэш статичного фона карты для 2D-боя (в разрешении холста текущего масштаба)."""
+    st = pg._ss_render
+    k = max(1.0, float(st.scale))
+    key = (mid, WIDTH, HEIGHT, round(k, 3))
+    surf = _map_bg_cache.get(key)
+    if surf is None:
+        surf = pg.Surface((max(1, int(round(WIDTH * k))), max(1, int(round(HEIGHT * k))))).convert()
+        old = (st.scale, st.ox, st.oy)
+        st.scale, st.ox, st.oy = k, 0.0, 0.0
+        try:
+            draw_map_scene(surf, pg.Rect(0, 0, WIDTH, HEIGHT), mid, 0.0, False)
+        finally:
+            st.scale, st.ox, st.oy = old
+        if len(_map_bg_cache) > 4:
+            _map_bg_cache.clear()
+        _map_bg_cache[key] = surf
+    return surf
+
+
+def draw_map_mini(surf, ix, iy, mid):
+    """Мини-иконка карты для карточки и иконок магазина (~24×24)."""
+    if mid == "galaxy":
+        pg.draw.ellipse(surf, (52, 64, 140), (ix - 12, iy - 5, 24, 10), 2)
+        pg.draw.ellipse(surf, (146, 90, 186), (ix - 8, iy - 3, 16, 6), 2)
+        pg.draw.circle(surf, (255, 196, 160), (ix, iy), 4)
+        pg.draw.circle(surf, (255, 240, 214), (ix, iy), 2)
+        pg.draw.circle(surf, (196, 220, 255), (ix - 9, iy - 5), 1)
+        pg.draw.circle(surf, (150, 180, 255), (ix + 10, iy + 4), 1)
+    elif mid == "planets":
+        pg.draw.circle(surf, (236, 128, 26), (ix + 7, iy - 7), 5)
+        pg.draw.circle(surf, (255, 206, 64), (ix + 7, iy - 7), 3)
+        pg.draw.circle(surf, (214, 142, 74), (ix - 5, iy + 5), 6)
+        pg.draw.ellipse(surf, (248, 224, 178), (ix - 10, iy + 3, 10, 3))
+        pg.draw.ellipse(surf, (196, 190, 170), (ix - 2, iy - 1, 12, 5), 1)
+        pg.draw.circle(surf, (196, 170, 96), (ix + 4, iy + 1), 2)
+    elif mid == "cliffs":
+        pg.draw.rect(surf, (150, 60, 112), (ix - 11, iy - 10, 22, 14), border_radius=3)
+        pg.draw.circle(surf, (146, 86, 196), (ix - 5, iy - 5), 4)
+        pg.draw.circle(surf, (240, 132, 56), (ix + 5, iy - 4), 3)
+        pg.draw.polygon(surf, (44, 28, 36), [(ix - 11, iy + 10), (ix - 11, iy + 5), (ix - 3, iy + 5),
+                                             (ix - 1, iy + 8), (ix + 3, iy + 8), (ix + 5, iy + 5),
+                                             (ix + 11, iy + 5), (ix + 11, iy + 10)])
+        pg.draw.rect(surf, (96, 168, 78), (ix - 11, iy + 3, 8, 2))
+        pg.draw.rect(surf, (96, 168, 78), (ix + 4, iy + 3, 8, 2))
+    elif mid == "rings":
+        pg.draw.ellipse(surf, (208, 200, 176), (ix - 12, iy - 4, 24, 9), 2)
+        pg.draw.circle(surf, (198, 170, 118), (ix, iy), 6)
+        pg.draw.ellipse(surf, (228, 204, 158), (ix - 5, iy - 2, 10, 2))
+        pg.draw.ellipse(surf, (130, 100, 72), (ix - 2, iy + 1, 8, 5))
+        pg.draw.polygon(surf, (190, 222, 250), [(ix + 8, iy + 6), (ix + 11, iy + 9), (ix + 7, iy + 9)])
+    elif mid == "mars":
+        pg.draw.circle(surf, (196, 86, 54), (ix, iy + 1), 7)
+        pg.draw.ellipse(surf, (140, 54, 38), (ix - 7, iy, 14, 3))
+        pg.draw.ellipse(surf, (238, 152, 108), (ix - 4, iy - 6, 6, 4))
+        pg.draw.circle(surf, (198, 178, 162), (ix + 8, iy - 7), 2)
+        pg.draw.circle(surf, (176, 156, 146), (ix - 8, iy - 8), 1)
+    elif mid == "ice":
+        pg.draw.circle(surf, (74, 176, 216), (ix - 2, iy), 7)
+        pg.draw.ellipse(surf, (170, 228, 246), (ix - 9, iy - 2, 14, 3))
+        pg.draw.ellipse(surf, (120, 208, 236), (ix - 7, iy + 2, 10, 3))
+        pg.draw.polygon(surf, (170, 232, 250), [(ix + 7, iy + 8), (ix + 11, iy + 9), (ix + 8, iy - 2)])
+        pg.draw.polygon(surf, (100, 180, 220), [(ix + 8, iy - 2), (ix + 11, iy + 9), (ix + 8, iy + 9)])
+    else:
+        pg.draw.circle(surf, (70, 90, 150), (ix, iy), 7)
+        pg.draw.circle(surf, (170, 200, 240), (ix - 2, iy - 2), 2)
+
+
+# ---------------------------------------------------------------------------
+# Темы 2.5D для карт: палитра неба/пола/сетки и небесные объекты.
+# ---------------------------------------------------------------------------
+MAP25D_THEMES = {
+    "default": dict(
+        sky=((3, 5, 18), (12, 12, 42), (58, 48, 122)),
+        nebula=((0.09, 62, 86, (92, 60, 176)), (0.46, 46, 66, (40, 110, 172)),
+                (0.34, 100, 108, (140, 60, 150))),
+        planet=True,
+        floor=((18, 16, 46), (5, 7, 20)),
+        halo=(110, 150, 255),
+        horizon=((122, 162, 250), (72, 102, 192)),
+        fog=(24, 24, 62),
+        grid=((66, 128, 222), (58, 106, 188)),
+        dust=(130, 200, 255),
+        aurora=((86, 220, 190), (150, 130, 255)),
+    ),
+    "galaxy": dict(
+        sky=((4, 4, 16), (16, 10, 44), (68, 30, 106)),
+        nebula=((0.52, 64, 110, (120, 56, 150)), (0.2, 58, 80, (48, 48, 136))),
+        planet=False,
+        floor=((26, 14, 52), (7, 4, 20)),
+        halo=(196, 120, 230),
+        horizon=((236, 160, 210), (124, 72, 184)),
+        fog=(40, 20, 70),
+        grid=((150, 100, 220), (110, 70, 180)),
+        dust=(230, 170, 240),
+        aurora=((236, 140, 210), (120, 100, 250)),
+    ),
+    "planets": dict(
+        sky=((5, 7, 22), (12, 14, 38), (52, 34, 58)),
+        nebula=((0.14, 54, 70, (120, 60, 40)), (0.78, 44, 80, (160, 90, 30))),
+        planet=False,
+        floor=((30, 18, 38), (7, 5, 16)),
+        halo=(255, 190, 110),
+        horizon=((255, 196, 120), (170, 110, 70)),
+        fog=(44, 28, 36),
+        grid=((196, 150, 90), (130, 96, 60)),
+        dust=(255, 206, 140),
+        aurora=((255, 176, 96), (230, 120, 70)),
+    ),
+    "cliffs": dict(
+        sky=((14, 8, 38), (60, 28, 90), (214, 92, 112)),
+        nebula=((0.28, 44, 90, (150, 60, 120)), (0.7, 50, 70, (90, 50, 130))),
+        planet=False,
+        floor=((50, 34, 32), (14, 12, 18)),
+        halo=(240, 140, 130),
+        horizon=((246, 160, 130), (92, 140, 88)),
+        fog=(56, 28, 62),
+        grid=((140, 106, 140), (96, 74, 104)),
+        dust=(220, 190, 160),
+        aurora=((255, 170, 120), (190, 120, 220)),
+    ),
+    "rings": dict(
+        sky=((4, 8, 24), (10, 18, 48), (28, 36, 82)),
+        nebula=((0.4, 50, 100, (70, 90, 150)), (0.8, 60, 70, (50, 70, 130))),
+        planet=False,
+        floor=((20, 26, 52), (6, 8, 20)),
+        halo=(190, 200, 230),
+        horizon=((226, 220, 196), (120, 136, 176)),
+        fog=(24, 30, 62),
+        grid=((160, 180, 220), (100, 120, 166)),
+        dust=(200, 220, 246),
+        aurora=((190, 220, 250), (140, 160, 240)),
+    ),
+    "mars": dict(
+        sky=((16, 6, 14), (70, 22, 22), (160, 66, 34)),
+        nebula=((0.18, 48, 76, (150, 70, 34)), (0.72, 54, 84, (110, 44, 26))),
+        planet=False,
+        floor=((72, 32, 22), (18, 8, 12)),
+        halo=(255, 160, 90),
+        horizon=((255, 176, 110), (170, 80, 44)),
+        fog=(82, 38, 28),
+        grid=((230, 140, 86), (150, 86, 56)),
+        dust=(255, 190, 140),
+        aurora=((255, 170, 90), (210, 110, 70)),
+    ),
+    "ice": dict(
+        sky=((4, 12, 28), (8, 34, 60), (28, 82, 110)),
+        nebula=((0.28, 46, 90, (50, 150, 170)), (0.72, 50, 80, (60, 90, 160))),
+        planet=False,
+        floor=((16, 40, 60), (5, 10, 22)),
+        halo=(140, 220, 245),
+        horizon=((176, 236, 250), (70, 132, 168)),
+        fog=(16, 42, 62),
+        grid=((110, 200, 230), (60, 120, 160)),
+        dust=(190, 240, 255),
+        aurora=((90, 230, 220), (120, 160, 255)),
+    ),
+}
+
+
+def _map_sky25_decor(sky, mid):
+    """Небесные объекты карты для кэша неба 2.5D (логические координаты поля)."""
+    w = WIDTH
+    if mid == "galaxy":
+        _art_galaxy(sky, w * 0.30, 58, w * 0.17, 38, 0.0, False, dots=64)
+    elif mid == "planets":
+        _art_sun(sky, w * 0.90, 20, 46)
+        _art_planet(sky, w * 0.11, 70, 26, (232, 164, 84), (156, 92, 46),
+                    bands=((-0.5, 0.16, (246, 220, 176)), (-0.14, 0.18, (208, 116, 62)),
+                           (0.22, 0.16, (246, 216, 170)), (0.56, 0.2, (176, 98, 52))),
+                    hi_col=(252, 224, 180))
+        _art_planet(sky, w * 0.60, 80, 18, (228, 190, 108), (168, 122, 58),
+                    ring_col=(196, 190, 170), hi_col=(250, 232, 178))
+        _art_planet(sky, w * 0.27, 44, 11, (52, 112, 206), (28, 70, 150),
+                    bands=((-0.25, 0.3, (72, 158, 92)), (0.35, 0.26, (86, 170, 100))),
+                    hi_col=(180, 220, 250))
+        _art_planet(sky, w * 0.19, 92, 8, (198, 86, 54), (128, 50, 38), hi_col=(240, 160, 120))
+        _art_planet(sky, w * 0.84, 94, 13, (122, 196, 228), (64, 120, 168), hi_col=(206, 240, 252))
+        _art_planet(sky, w * 0.95, 72, 9, (86, 158, 214), (44, 92, 150), hi_col=(190, 230, 250))
+    elif mid == "cliffs":
+        for fx, fy, fr, base, shade, hi in ((0.10, 44, 22, (146, 86, 196), (84, 46, 136), (214, 160, 240)),
+                                            (0.30, 28, 12, (86, 168, 220), (44, 96, 152), (190, 232, 252)),
+                                            (0.48, 54, 15, (238, 148, 62), (170, 88, 36), (255, 214, 140)),
+                                            (0.80, 26, 11, (214, 72, 104), (140, 36, 70), (255, 164, 176)),
+                                            (0.94, 56, 20, (240, 132, 56), (170, 74, 34), (255, 206, 130))):
+            _art_planet(sky, w * fx, fy, fr, base, shade, hi_col=hi)
+        hy = P3D_HORIZON_Y
+        pg.draw.polygon(sky, (48, 26, 76), [
+            (0, hy + 4), (w * 0.08, hy - 18), (w * 0.17, hy - 6), (w * 0.27, hy - 24),
+            (w * 0.37, hy - 8), (w * 0.48, hy - 20), (w * 0.58, hy - 5), (w * 0.70, hy - 22),
+            (w * 0.80, hy - 7), (w * 0.90, hy - 16), (w, hy - 4), (w, hy + 6), (0, hy + 6)])
+        pg.draw.polygon(sky, (32, 18, 56), [
+            (0, hy + 6), (w * 0.14, hy - 8), (w * 0.28, hy), (w * 0.44, hy - 10),
+            (w * 0.60, hy - 2), (w * 0.76, hy - 12), (w * 0.90, hy - 3), (w, hy - 6),
+            (w, hy + 8), (0, hy + 8)])
+    elif mid == "rings":
+        cx, cy, r = w * 0.36, 62, 42
+        for k, col, wd in ((1.0, (120, 140, 186), 1), (0.88, (208, 200, 176), 2), (0.72, (140, 160, 204), 1)):
+            pg.draw.ellipse(sky, col, (int(cx - r * 2.3 * k), int(cy - r * 0.66 * k),
+                                       max(1, int(r * 4.6 * k)), max(1, int(r * 1.32 * k))), wd)
+        _art_planet(sky, cx, cy, r, (198, 170, 118), (130, 100, 72),
+                    bands=((-0.55, 0.1, (224, 204, 158)), (-0.2, 0.13, (168, 138, 98)),
+                           (0.18, 0.1, (226, 204, 158)), (0.55, 0.12, (150, 118, 84))),
+                    hi_col=(240, 224, 184))
+        pg.draw.arc(sky, (208, 200, 176), (int(cx - r * 2.3), int(cy - r * 0.66),
+                                           max(1, int(r * 4.6)), max(1, int(r * 1.32))), 3.28, 6.14, 2)
+        _art_planet(sky, w * 0.82, 40, 11, (206, 214, 232), (130, 142, 168))
+    elif mid == "mars":
+        for rr, col in ((2.6, (96, 44, 26)), (1.8, (160, 82, 42))):
+            pg.draw.circle(sky, col, (int(w * 0.20), 34), int(15 * rr))
+        pg.draw.circle(sky, (255, 214, 164), (int(w * 0.20), 34), 15)
+        _art_planet(sky, w * 0.76, 38, 9, (176, 156, 146), (108, 92, 92))
+        _art_planet(sky, w * 0.88, 68, 6, (198, 178, 162), (128, 108, 102))
+    elif mid == "ice":
+        _art_planet(sky, w * 0.15, 68, 28, (74, 176, 216), (34, 102, 152),
+                    bands=((-0.4, 0.16, (150, 222, 242)), (0.05, 0.14, (64, 156, 200)),
+                           (0.5, 0.16, (132, 208, 236))), hi_col=(212, 244, 255))
+        _art_planet(sky, w * 0.82, 42, 18, (140, 196, 232), (74, 126, 172),
+                    ring_col=(210, 236, 252), hi_col=(232, 248, 255))
+        _art_planet(sky, w * 0.55, 32, 10, (92, 202, 222), (44, 124, 152), hi_col=(210, 250, 255))
+
+# ---------------------------------------------------------------------------
+# Активные способности: порядок, магазин, цвет, перезарядка, длительность.
+# Все купленные способности видны значками внизу экрана и плашками в «Персонаже».
+# ---------------------------------------------------------------------------
+ABILITIES = {
+    "bomb": dict(
+        shop="act_bomb", name="Аварийный залп",
+        desc="Сносит все вражеские снаряды и бьёт по всем врагам на экране (12 урона)",
+        col=(255, 215, 90), dim=(120, 104, 60), cd=30.0),
+    "stasis": dict(
+        shop="act_stasis", name="Стазис",
+        desc="Замедляет врагов и их снаряды почти вдвое на 4 секунды",
+        col=(120, 225, 255), dim=(70, 108, 130), cd=40.0),
+    "shell": dict(
+        shop="act_shell", name="Панцирь",
+        desc="На 5 секунд поднимает вокруг корабля купол: отталкивает врагов и гасит их снаряды",
+        col=(120, 255, 190), dim=(62, 122, 96), cd=45.0),
+    "reservoir": dict(
+        shop="act_reservoir", name="Резервуар",
+        desc="На 8 секунд — бесконечные патроны и никакой перезарядки",
+        col=(255, 196, 84), dim=(122, 92, 50), cd=50.0),
+    "repair": dict(
+        shop="act_repair", name="Ремкомплект",
+        desc="Мгновенно восстанавливает до 50% здоровья и весь щит",
+        col=(140, 240, 150), dim=(64, 112, 74), cd=40.0),
+    "illusions": dict(
+        shop="act_illusions", name="Иллюзии",
+        desc="Две иллюзорные копии корабля на 7 секунд отвлекают врагов на себя и не наносят урона",
+        col=(150, 205, 255), dim=(70, 96, 128), cd=45.0),
+    "mind": dict(
+        shop="act_mind", name="Игры разума",
+        desc="Копия корабля на 10 секунд стреляет с тем же уроном, что и вы, и принимает огонь на себя",
+        col=(205, 140, 255), dim=(94, 66, 122), cd=55.0),
+}
+ABILITY_ORDER = ["bomb", "stasis", "shell", "reservoir", "repair", "illusions", "mind"]
+ABILITY_SLOTS = 2        # у игрока одновременно активны только 2 способности (E и F)
+SHELL_TIME = 5.0         # длительность купола «Панциря»
+SHELL_DIST = 98.0        # радиус купола «Панциря» (логические px)
+SHELL_PUSH = 290.0       # скорость, с которой купол отталкивает врагов
+RESERVOIR_TIME = 8.0     # длительность «Резервуара»
+ILLUSIONS_TIME = 7.0     # время жизни иллюзий
+ILLUSIONS_COUNT = 2
+MIND_TIME = 10.0         # время жизни копии «Игры разума»
+MIND_CLONE_HP = 30.0     # запас прочности копии (получает урон от снарядов)
+REPAIR_HEAL_FRAC = 0.5   # «Ремкомплект» лечит до 50% здоровья
+# Длительные способности: поле-таймер у игрока → полная длительность (с)
+ABILITY_ACTIVE = {
+    "stasis": ("stasis_t", 4.0),
+    "shell": ("shell_t", SHELL_TIME),
+    "reservoir": ("reservoir_t", RESERVOIR_TIME),
+    "illusions": ("illusions_t", ILLUSIONS_TIME),
+    "mind": ("mind_t", MIND_TIME),
+}
+ABILITY_KEY_LABELS = ("E", "F")   # клавиши слотов способностей по умолчанию
+
+
+def profile_ability_slots(prof):
+    """Два слота активных способностей профиля: список из ABILITY_SLOTS id или None.
+
+    В слоты попадают только купленные способности. Если слоты ещё не выбирались
+    вручную (старый профиль, профиль без надевания) — автоматически надеваем
+    первые купленные способности (до двух).
+    """
+    prof = prof or {}
+    shop = prof.get("shop") or {}
+    raw = prof.get("ability_slots")
+
+    def _owned(kind):
+        return kind in ABILITIES and shop.get(ABILITIES[kind]["shop"], 0) > 0
+
+    if isinstance(raw, (list, tuple)):
+        has_any = any(raw[i] for i in range(min(ABILITY_SLOTS, len(raw))))
+        if has_any or prof.get("ability_manual"):
+            out = []
+            for i in range(ABILITY_SLOTS):
+                k = raw[i] if i < len(raw) else None
+                out.append(k if (_owned(k) and k not in out) else None)
+            return out
+    owned = [k for k in ABILITY_ORDER if _owned(k)]
+    return [owned[i] if i < len(owned) else None for i in range(ABILITY_SLOTS)]
 
 # ---------------------------------------------------------------------------
 # Мелкие утилиты
@@ -958,10 +1840,57 @@ def wrap_text(text, font, max_width):
     return lines or [""]
 
 
+_FONT_FILES = None
+
+
+def _font_file(bold):
+    """Прямой путь к TTF (Segoe UI / Verdana / Arial): без медленного перечисления
+    системных шрифтов, которое pygame.font.SysFont делает на Windows при запуске."""
+    global _FONT_FILES
+    if _FONT_FILES is None:
+        _FONT_FILES = {}
+        windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+        fdir = os.path.join(windir, "Fonts")
+        for key, names in (
+            (False, ("segoeui.ttf", "verdana.ttf", "arial.ttf")),
+            (True, ("segoeuib.ttf", "verdanab.ttf", "arialbd.ttf")),
+        ):
+            _FONT_FILES[key] = None
+            for fn in names:
+                path = os.path.join(fdir, fn)
+                try:
+                    if os.path.exists(path):
+                        _FONT_FILES[key] = path
+                        break
+                except OSError:
+                    pass
+    return _FONT_FILES.get(bool(bold))
+
+
 def get_font(size, bold=True):
     key = (size, bold)
     if key not in _fonts:
-        _fonts[key] = pg.font.SysFont("segoeui,verdana,arial", size, bold=bold)
+        f = None
+        path = _font_file(bold)
+        if not path:
+            try:
+                path = pg.font.match_font("segoeui,verdana,arial", bold=bold)
+            except Exception:
+                path = None
+        if path:
+            try:
+                f = pg.font.Font(path, size)
+            except Exception:
+                f = None
+        if f is None:
+            try:
+                f = pg.font.SysFont("segoeui,verdana,arial", size, bold=bold)
+            except Exception:
+                try:
+                    f = pg.font.Font(None, size)
+                except Exception:
+                    f = pg.font.Font(None, 16)
+        _fonts[key] = f
     return _fonts[key]
 
 
@@ -973,6 +1902,21 @@ def draw_text(surf, txt, size, color, pos, anchor="topleft", alpha=255):
     rect = img.get_rect(**{anchor: rp(pos[0], pos[1])})
     surf.blit(img, rect)
     return rect
+
+
+def draw_fit_text(surf, txt, size, color, pos, max_w, anchor="topleft"):
+    """Как draw_text, но при необходимости уменьшает кегль, а затем обрезает с «…», чтобы влезть в max_w."""
+    sc = pg._ss_render.scale
+    sz = size
+    while sz > 8 and get_font(max(8, int(round(sz * sc)))).size(txt)[0] > max_w * sc:
+        sz -= 1
+    f = get_font(max(8, int(round(sz * sc))))
+    if len(txt) > 1 and f.size(txt)[0] > max_w * sc:
+        txt = txt.rstrip()
+        while len(txt) > 1 and f.size(txt + "…")[0] > max_w * sc:
+            txt = txt[:-1]
+        txt = txt.rstrip() + "…"
+    return draw_text(surf, txt, sz, color, pos, anchor=anchor)
 
 
 def draw_glow_text(surf, txt, size, color, center, glow_color):
@@ -1006,8 +1950,8 @@ BIND_ACTIONS = [
     ("up", "Вверх"),
     ("down", "Вниз"),
     ("fire", "Огонь"),
-    ("bomb", "Аварийный залп"),
-    ("stasis", "Стазис"),
+    ("bomb", "Способность 1"),
+    ("stasis", "Способность 2"),
     ("swap", "Смена оружия"),
 ]
 DEFAULT_BINDS = {
@@ -1069,8 +2013,8 @@ def clean_binds(raw):
 # Геймпад: переназначаемые игровые действия и кнопки по умолчанию
 PAD_BIND_ACTIONS = [
     ("fire", "Огонь"),
-    ("bomb", "Аварийный залп"),
-    ("stasis", "Стазис"),
+    ("bomb", "Способность 1"),
+    ("stasis", "Способность 2"),
     ("swap", "Смена оружия"),
 ]
 DEFAULT_PAD_BINDS = {
@@ -1157,9 +2101,12 @@ def new_profile(name="Игрок"):
         "coins": 0,
         "shop": {},
         "skin": "default",
+        "map": "default",
         "view": "2d",
         "weapons": {W_START: 1},          # купленное оружие: {ключ: 1}
         "weapon_slots": [W_START, None],  # два слота: ключ оружия или None
+        "ability_slots": [None, None],    # два слота активных способностей (E и F)
+        "ability_manual": False,          # слоты способностей выбирались вручную
         "highscore": 0,
         "stats": dict(DEFAULT_STATS),
     }
@@ -1216,6 +2163,8 @@ def _clean_profile(raw, fallback_name="Игрок"):
                     pass
     if raw.get("skin") in SKINS:
         p["skin"] = raw["skin"]
+    if raw.get("map") in MAPS:
+        p["map"] = raw["map"]
     if raw.get("view") in ("2d", "25d"):
         p["view"] = raw["view"]
     # оружие: купленное (всегда доступен стартовый бластер) и два слота
@@ -1240,6 +2189,11 @@ def _clean_profile(raw, fallback_name="Игрок"):
         p["weapon_slots"][0] = W_START
     if W_START not in p["weapons"]:
         p["weapons"][W_START] = 1
+    # активные способности: два слота из купленных (старые профили — автонадел)
+    p["ability_manual"] = bool(raw.get("ability_manual", False))
+    p["ability_slots"] = profile_ability_slots(
+        {"shop": p["shop"], "ability_slots": raw.get("ability_slots"),
+         "ability_manual": p["ability_manual"]})
     try:
         p["highscore"] = max(0, int(raw.get("highscore", 0)))
     except (TypeError, ValueError):
@@ -1248,15 +2202,22 @@ def _clean_profile(raw, fallback_name="Игрок"):
     return p
 
 
-def load_save():
-    """Хранилище: профили, активный профиль, настройки. Читает и старый формат."""
-    raw = None
+def _read_save_file():
+    """Читает файл сохранения. Возвращает (raw, ok); ok=False — файл есть, но сейчас
+    недоступен для чтения (его держит OneDrive/антивирус/другой процесс)."""
+    if not os.path.exists(PROFILE_FILE):
+        return None, True
     try:
         with open(PROFILE_FILE, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+            return json.load(f), True
+    except OSError:
+        return None, False
     except Exception:
-        raw = None
+        return None, True          # битый/пустой JSON — считаем, что сохранения нет
 
+
+def _normalize_save(raw):
+    """Приводит прочитанные данные к актуальному виду: профили, активный, настройки."""
     if isinstance(raw, dict) and isinstance(raw.get("profiles"), list) and raw["profiles"]:
         profiles = [_clean_profile(x) for x in raw["profiles"] if isinstance(x, dict)]
         if profiles:
@@ -1279,12 +2240,26 @@ def load_save():
     return data
 
 
+def load_save():
+    """Хранилище: профили, активный профиль, настройки. Читает и старый формат."""
+    raw, _ok = _read_save_file()
+    return _normalize_save(raw)
+
+
 def save_save(data):
+    """Атомарная запись сохранения: временный файл рядом → os.replace.
+    Обрыв/блокировка на середине записи (OneDrive, антивирус) не портит сохранение."""
+    tmp = PROFILE_FILE + ".tmp"
     try:
-        with open(PROFILE_FILE, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, PROFILE_FILE)
     except OSError:
-        pass
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
 
 
 def load_profile():
@@ -1294,8 +2269,13 @@ def load_profile():
 
 
 def save_profile(profile):
-    """Сохраняет активный профиль (остальные профили и настройки не трогает)."""
-    data = load_save()
+    """Сохраняет активный профиль (остальные профили и настройки не трогает).
+    Если файл сейчас заблокирован для чтения — запись пропускается, чтобы не затереть
+    прежние профили профилем по умолчанию."""
+    raw, ok = _read_save_file()
+    if not ok:
+        return
+    data = _normalize_save(raw)
     idx = data["active"]
     if 0 <= idx < len(data["profiles"]):
         data["profiles"][idx] = profile
@@ -1329,6 +2309,8 @@ class Sfx:
         phase = 0.0
         atk = max(1, int(attack * sr))
         for i in range(n):
+            if (i & 0x3FFF) == 0:
+                _pump_events()
             t = i / n
             f = f0 + (f1 - f0) * t
             phase += 2.0 * math.pi * f / sr
@@ -1357,6 +2339,8 @@ class Sfx:
             n = max(1, int(sr * note))
             phase = 0.0
             for i in range(n):
+                if (i & 0x3FFF) == 0:
+                    _pump_events()
                 t = i / n
                 phase += 2.0 * math.pi * f / sr
                 if wave == "square":
@@ -1407,10 +2391,13 @@ class Sfx:
         vol = clamp(volume * self.volume, 0.0, 1.0)
         if vol <= 0.0:
             return
-        ch = pg.mixer.find_channel(True)
-        if ch is not None:
-            ch.set_volume(vol)
-            ch.play(snd)
+        try:
+            ch = pg.mixer.find_channel(True)
+            if ch is not None:
+                ch.set_volume(vol)
+                ch.play(snd)
+        except Exception:
+            pass   # звук не должен ронять игру (сменилось/пропало аудиоустройство и т.п.)
 
 
 # ---------------------------------------------------------------------------
@@ -1999,9 +2986,26 @@ class Player:
         self.bomb_cd = 0.0
         self.stasis_cd = 0.0
         self.stasis_t = 0.0
+        # новые активные способности: «Панцирь», «Резервуар», «Ремкомплект», «Иллюзии», «Игры разума»
+        self.has_shell = False
+        self.has_reservoir = False
+        self.has_repair = False
+        self.has_illusions = False
+        self.has_mind = False
+        self.shell_cd = 0.0
+        self.shell_t = 0.0
+        self.reservoir_cd = 0.0
+        self.reservoir_t = 0.0
+        self.repair_cd = 0.0
+        self.illusions_cd = 0.0
+        self.illusions_t = 0.0
+        self.mind_cd = 0.0
+        self.mind_t = 0.0
         # оружие: два слота (ключ оружия или None) и активный слот
         self.weapon_slots = [W_START, None]
         self.weapon_idx = 0
+        self.gun_side = 0      # какое крепление (0/1) стреляет следующим при одном стволе
+        self.ab_slots = [None, None]  # два слота активных способностей (E и F)
         # боекомплект по слотам: патроны в магазине и оставшееся время перезарядки
         self.weapon_ammo = [None] * WEAPON_SLOTS
         self.weapon_reload = [0.0] * WEAPON_SLOTS
@@ -2197,15 +3201,42 @@ class Player:
                     self.reload_finished = i
 
 
-def draw_player_ship(surf, x, y, t, shield=False, pal=None):
-    if pal is None:
-        pal = SKINS["default"]
-    x = int(round(x))
-    y = int(round(y))
+SHIP_GUN_DX = 14         # разнос креплений оружия от оси корабля
+SHIP_GUN_Y = -5          # центр крепления (отдельный слот впереди крыльев)
+SHIP_GUN_SIZE = 22       # размер спрайта пушки на креплении
+SHIP_MUZZLE_Y = -15      # срез дула относительно центра корабля
+FIRE_CONVERGE_D = 450.0  # дистанция схождения очередей к оси прицела
+
+
+def _ship_flame(surf, x, y, t, pal, w=6, h=12, phase=0.0):
+    """Пламя двигателя: (x, y) — срез сопла."""
+    fl = h * 0.55 + h * 0.35 * math.sin(t * 31.0 + phase) + random.uniform(-1.5, 1.5)
+    c1 = pal.get("flame", (255, 130, 60))
+    c2 = pal.get("flame_hi", (255, 230, 120))
+    pg.draw.polygon(surf, c1, [(x - w, y), (x + w, y), (x, y + h * 0.8 + int(fl))])
+    pg.draw.polygon(surf, c2, [(x - w * 0.5, y), (x + w * 0.5, y), (x, y + h * 0.4 + int(fl * 0.5))])
+
+
+def _draw_ship_sockets(surf, x, y, pal):
+    """Отдельные гнёзда под пушки впереди крыльев (координаты слотов общие для всех скинов)."""
+    gy = y + SHIP_GUN_Y
+    frame = pal.get("gun_frame", pal.get("trim", (74, 100, 148)))
+    rail = pal.get("gun_rail", pal.get("accent", frame))
+    for sgn in (-1, 1):
+        gx = x + sgn * SHIP_GUN_DX
+        pg.draw.rect(surf, (18, 26, 46), (gx - 7, gy - 1, 14, 10), border_radius=3)
+        pg.draw.rect(surf, frame, (gx - 7, gy - 1, 14, 10), 1, border_radius=3)
+        pg.draw.rect(surf, rail, (gx - 4, gy + 1, 8, 3), border_radius=1)
+
+
+def _draw_ship_classic(surf, x, y, t, pal):
+    """Базовый корпус (все старые раскраски-скины)."""
     # пламя двигателя
     fl = 9 + 5 * math.sin(t * 31.0) + random.uniform(-1.5, 1.5)
-    pg.draw.polygon(surf, (255, 130, 60), [(x - 6, y + 17), (x + 6, y + 17), (x, y + 22 + int(fl))])
-    pg.draw.polygon(surf, (255, 230, 120), [(x - 3, y + 17), (x + 3, y + 17), (x, y + 20 + int(fl * 0.5))])
+    pg.draw.polygon(surf, pal.get("flame", (255, 130, 60)),
+                    [(x - 6, y + 17), (x + 6, y + 17), (x, y + 22 + int(fl))])
+    pg.draw.polygon(surf, pal.get("flame_hi", (255, 230, 120)),
+                    [(x - 3, y + 17), (x + 3, y + 17), (x, y + 20 + int(fl * 0.5))])
     # крылья
     pg.draw.polygon(surf, pal["wing"], [(x - 6, y + 1), (x - 23, y + 14), (x - 20, y + 23), (x - 7, y + 15)])
     pg.draw.polygon(surf, pal["wing"], [(x + 6, y + 1), (x + 23, y + 14), (x + 20, y + 23), (x + 7, y + 15)])
@@ -2217,6 +3248,234 @@ def draw_player_ship(surf, x, y, t, shield=False, pal=None):
     # кабина
     pg.draw.ellipse(surf, pal["cockpit"], (x - 4, y - 13, 8, 15))
     pg.draw.ellipse(surf, pal["cockpit_hi"], (x - 2, y - 10, 4, 6))
+
+
+def _draw_ship_cobalt(surf, x, y, t, pal):
+    """«Сапфир»: синий перехватчик с крыльями-иглами и отдельными фортами под пушки."""
+    acc = pal.get("accent", (124, 234, 255))
+    trim = pal.get("trim", (208, 224, 246))
+    # два двигателя
+    _ship_flame(surf, x - 5, y + 15, t, pal, 4, 11, 0.4)
+    _ship_flame(surf, x + 5, y + 15, t, pal, 4, 11, 1.6)
+    # стреловидные крылья с законцовками-иглами
+    for sgn in (-1, 1):
+        pg.draw.polygon(surf, pal["wing"], [
+            (x + sgn * 5, y - 3), (x + sgn * 27, y + 12), (x + sgn * 25, y + 19), (x + sgn * 6, y + 11)])
+        pg.draw.polygon(surf, pal["wing_hi"], [
+            (x + sgn * 8, y + 3), (x + sgn * 22, y + 12), (x + sgn * 21, y + 15), (x + sgn * 8, y + 9)])
+        pg.draw.polygon(surf, trim, [
+            (x + sgn * 25, y + 9), (x + sgn * 31, y + 6), (x + sgn * 29, y + 17), (x + sgn * 25, y + 19)])
+        pg.draw.line(surf, acc, (x + sgn * 27, y + 9), (x + sgn * 28, y + 14), 1)
+        # малые крылышки у носа
+        pg.draw.polygon(surf, pal["wing"], [
+            (x + sgn * 4, y - 13), (x + sgn * 12, y - 8), (x + sgn * 5, y - 6)])
+    # корпус-игла
+    body = [(x, y - 30), (x + 5, y - 13), (x + 7, y + 4), (x + 5, y + 17),
+            (x - 5, y + 17), (x - 7, y + 4), (x - 5, y - 13)]
+    pg.draw.polygon(surf, pal["hull"], body)
+    pg.draw.polygon(surf, pal["shade"], [
+        (x, y - 30), (x + 5, y - 13), (x + 7, y + 4), (x + 5, y + 17), (x, y + 17)])
+    pg.draw.polygon(surf, acc, [(x - 1, y - 27), (x + 1, y - 27), (x + 1, y - 11), (x - 1, y - 11)])
+    # кабина
+    pg.draw.ellipse(surf, pal["cockpit"], (x - 3, y - 13, 6, 14))
+    pg.draw.ellipse(surf, pal["cockpit_hi"], (x - 2, y - 10, 3, 6))
+    # блок сопел
+    pg.draw.rect(surf, pal["shade"], (x - 7, y + 14, 14, 5), border_radius=2)
+    pg.draw.line(surf, acc, (x - 4, y + 16), (x + 4, y + 16), 1)
+    _draw_ship_sockets(surf, x, y, pal)
+
+
+def _draw_ship_crimson(surf, x, y, t, pal):
+    """«Кардинал»: красный тяжёлый штурмовик с серебряными крыльями и двумя двигателями."""
+    acc = pal.get("accent", (255, 208, 120))
+    trim = pal.get("trim", (214, 220, 232))
+    # два крупных двигателя
+    _ship_flame(surf, x - 13, y + 25, t, pal, 6, 13, 0.2)
+    _ship_flame(surf, x + 13, y + 25, t, pal, 6, 13, 1.4)
+    for sgn in (-1, 1):
+        # внешние серебряные крылья
+        pg.draw.polygon(surf, trim, [
+            (x + sgn * 21, y + 1), (x + sgn * 31, y + 8), (x + sgn * 29, y + 19), (x + sgn * 20, y + 17)])
+        pg.draw.polygon(surf, pal["shade"], [
+            (x + sgn * 24, y + 8), (x + sgn * 29, y + 11), (x + sgn * 28, y + 16), (x + sgn * 23, y + 14)])
+        # внутренние красные крылья
+        pg.draw.polygon(surf, pal["wing"], [
+            (x + sgn * 7, y - 5), (x + sgn * 23, y + 1), (x + sgn * 22, y + 15), (x + sgn * 8, y + 14)])
+        pg.draw.polygon(surf, pal["wing_hi"], [
+            (x + sgn * 10, y + 1), (x + sgn * 19, y + 4), (x + sgn * 19, y + 11), (x + sgn * 10, y + 11)])
+        # малые передние рули
+        pg.draw.polygon(surf, pal["wing"], [
+            (x + sgn * 6, y - 11), (x + sgn * 13, y - 5), (x + sgn * 7, y - 2)])
+        # сопла
+        pg.draw.rect(surf, pal["shade"], (x + sgn * 13 - 8, y + 16, 16, 10), border_radius=4)
+        pg.draw.rect(surf, trim, (x + sgn * 13 - 8, y + 21, 16, 3), border_radius=1)
+    # корпус
+    body = [(x, y - 27), (x + 7, y - 12), (x + 10, y + 6), (x + 8, y + 20),
+            (x - 8, y + 20), (x - 10, y + 6), (x - 7, y - 12)]
+    pg.draw.polygon(surf, pal["hull"], body)
+    pg.draw.polygon(surf, pal["shade"], [
+        (x, y - 27), (x + 7, y - 12), (x + 10, y + 6), (x + 8, y + 20), (x, y + 20)])
+    # серебряный нос
+    pg.draw.polygon(surf, trim, [(x, y - 29), (x + 3, y - 22), (x - 3, y - 22)])
+    # воздухозаборники
+    for sgn in (-1, 1):
+        pg.draw.rect(surf, (34, 22, 30), (x + sgn * 6 - 2, y + 2, 4, 9), border_radius=1)
+        pg.draw.rect(surf, acc, (x + sgn * 6 - 2, y + 2, 4, 2))
+    # кабина
+    pg.draw.ellipse(surf, pal["cockpit"], (x - 4, y - 14, 8, 15))
+    pg.draw.ellipse(surf, pal["cockpit_hi"], (x - 2, y - 11, 4, 6))
+    _draw_ship_sockets(surf, x, y, pal)
+
+
+def _draw_ship_venom(surf, x, y, t, pal):
+    """«Скорпион»: зелёный истребитель с двумя передними клешнями-фортами под пушки."""
+    acc = pal.get("accent", (248, 180, 62))
+    trim = pal.get("trim", (44, 82, 52))
+    # два двигателя
+    _ship_flame(surf, x - 9, y + 21, t, pal, 5, 12, 0.6)
+    _ship_flame(surf, x + 9, y + 21, t, pal, 5, 12, 1.7)
+    for sgn in (-1, 1):
+        # задние скошенные крылья
+        pg.draw.polygon(surf, pal["wing"], [
+            (x + sgn * 8, y + 2), (x + sgn * 28, y + 16), (x + sgn * 26, y + 22), (x + sgn * 8, y + 14)])
+        pg.draw.polygon(surf, pal["wing_hi"], [
+            (x + sgn * 11, y + 6), (x + sgn * 24, y + 16), (x + sgn * 23, y + 19), (x + sgn * 11, y + 12)])
+        pg.draw.line(surf, acc, (x + sgn * 9, y + 3), (x + sgn * 26, y + 16), 2)
+        # кили
+        pg.draw.polygon(surf, pal["shade"], [
+            (x + sgn * 12, y + 10), (x + sgn * 17, y + 20), (x + sgn * 10, y + 18)])
+        # передние клешни-боеприпасы (форты под пушки)
+        pg.draw.polygon(surf, pal["wing"], [
+            (x + sgn * 5, y + 8), (x + sgn * 10, y + 4), (x + sgn * 19, y - 12),
+            (x + sgn * 14, y - 15), (x + sgn * 7, y - 2)])
+        pg.draw.line(surf, pal["wing_hi"], (x + sgn * 10, y + 6), (x + sgn * 18, y - 10), 2)
+        pg.draw.polygon(surf, acc, [
+            (x + sgn * 14, y - 15), (x + sgn * 20, y - 17), (x + sgn * 20, y - 11), (x + sgn * 16, y - 11)])
+    # корпус-капсула
+    body = [(x, y - 20), (x + 6, y - 6), (x + 7, y + 12), (x + 4, y + 21),
+            (x - 4, y + 21), (x - 7, y + 12), (x - 6, y - 6)]
+    pg.draw.polygon(surf, pal["hull"], body)
+    pg.draw.polygon(surf, pal["shade"], [
+        (x, y - 20), (x + 6, y - 6), (x + 7, y + 12), (x + 4, y + 21), (x, y + 21)])
+    pg.draw.rect(surf, trim, (x - 6, y + 14, 12, 5), border_radius=2)
+    pg.draw.line(surf, acc, (x - 6, y + 7), (x + 6, y + 7), 1)
+    # кабина
+    pg.draw.ellipse(surf, pal["cockpit"], (x - 3, y - 12, 6, 13))
+    pg.draw.ellipse(surf, pal["cockpit_hi"], (x - 2, y - 9, 3, 6))
+    _draw_ship_sockets(surf, x, y, pal)
+
+
+def _draw_ship_violet(surf, x, y, t, pal):
+    """«Призрак»: фиолетовый стелс-планер-дельта с крылом-мантой."""
+    acc = pal.get("accent", (98, 232, 255))
+    # два тонких двигателя
+    _ship_flame(surf, x - 5, y + 17, t, pal, 4, 10, 0.3)
+    _ship_flame(surf, x + 5, y + 17, t, pal, 4, 10, 1.5)
+    # кили
+    for sgn in (-1, 1):
+        pg.draw.polygon(surf, pal["shade"], [
+            (x + sgn * 10, y + 9), (x + sgn * 17, y + 20), (x + sgn * 9, y + 17)])
+    # единое крыло-дельта с вырезом на корме
+    wing = [(x, y - 26), (x + 11, y - 8), (x + 30, y + 13), (x + 26, y + 18),
+            (x + 12, y + 12), (x + 5, y + 19), (x, y + 15),
+            (x - 5, y + 19), (x - 12, y + 12), (x - 26, y + 18), (x - 30, y + 13), (x - 11, y - 8)]
+    pg.draw.polygon(surf, pal["wing"], wing)
+    for sgn in (-1, 1):
+        # внутренние панели и светящиеся кромки
+        pg.draw.polygon(surf, pal["wing_hi"], [
+            (x + sgn * 2, y - 16), (x + sgn * 9, y - 4), (x + sgn * 22, y + 12),
+            (x + sgn * 10, y + 8), (x + sgn * 3, y - 2)])
+        pg.draw.line(surf, acc, (x + sgn * 4, y - 14), (x + sgn * 12, y - 5), 1)
+        pg.draw.line(surf, acc, (x + sgn * 12, y - 5), (x + sgn * 27, y + 13), 1)
+    # корпус
+    body = [(x, y - 26), (x + 6, y - 8), (x + 7, y + 10), (x + 4, y + 17),
+            (x - 4, y + 17), (x - 7, y + 10), (x - 6, y - 8)]
+    pg.draw.polygon(surf, pal["hull"], body)
+    pg.draw.polygon(surf, pal["shade"], [
+        (x, y - 26), (x + 6, y - 8), (x + 7, y + 10), (x + 4, y + 17), (x, y + 17)])
+    # щель кабины
+    pg.draw.ellipse(surf, pal["cockpit"], (x - 2, y - 11, 4, 12))
+    pg.draw.ellipse(surf, pal["cockpit_hi"], (x - 1, y - 9, 2, 5))
+    # огни двигателей
+    for sgn in (-1, 1):
+        pg.draw.circle(surf, acc, (x + sgn * 5, y + 17), 2)
+    _draw_ship_sockets(surf, x, y, pal)
+
+
+def _draw_ship_solar(surf, x, y, t, pal):
+    """«Фараон»: золотой мантус с бирюзовыми акцентами и широкими плавниками."""
+    acc = pal.get("accent", (52, 178, 166))
+    trim = pal.get("trim", (255, 246, 208))
+    # два двигателя
+    _ship_flame(surf, x - 8, y + 20, t, pal, 5, 11, 0.5)
+    _ship_flame(surf, x + 8, y + 20, t, pal, 5, 11, 1.6)
+    for sgn in (-1, 1):
+        # широкие плавники-крылья мантуса
+        pg.draw.polygon(surf, pal["wing"], [
+            (x + sgn * 6, y - 4), (x + sgn * 20, y - 2), (x + sgn * 31, y + 6),
+            (x + sgn * 29, y + 14), (x + sgn * 20, y + 17), (x + sgn * 8, y + 13)])
+        pg.draw.polygon(surf, pal["wing_hi"], [
+            (x + sgn * 9, y), (x + sgn * 19, y + 1), (x + sgn * 27, y + 7),
+            (x + sgn * 25, y + 11), (x + sgn * 18, y + 13), (x + sgn * 9, y + 9)])
+        pg.draw.line(surf, acc, (x + sgn * 20, y - 1), (x + sgn * 30, y + 6), 2)
+        pg.draw.line(surf, acc, (x + sgn * 30, y + 6), (x + sgn * 28, y + 13), 2)
+        # крюк-законцовка
+        pg.draw.polygon(surf, trim, [
+            (x + sgn * 29, y + 4), (x + sgn * 33, y + 2), (x + sgn * 32, y + 10), (x + sgn * 29, y + 12)])
+    # корпус-скарабей
+    body = [(x, y - 24), (x + 6, y - 10), (x + 8, y + 6), (x + 6, y + 19),
+            (x - 6, y + 19), (x - 8, y + 6), (x - 6, y - 10)]
+    pg.draw.polygon(surf, pal["hull"], body)
+    pg.draw.polygon(surf, pal["shade"], [
+        (x, y - 24), (x + 6, y - 10), (x + 8, y + 6), (x + 6, y + 19), (x, y + 19)])
+    # сегменты панциря
+    for yy in (y - 4, y + 5, y + 12):
+        pg.draw.line(surf, pal["shade"], (x - 6, yy), (x + 6, yy), 1)
+    pg.draw.rect(surf, acc, (x - 7, y + 1, 14, 3), border_radius=1)
+    # кабина
+    pg.draw.ellipse(surf, pal["cockpit"], (x - 3, y - 14, 6, 13))
+    pg.draw.ellipse(surf, pal["cockpit_hi"], (x - 2, y - 11, 3, 5))
+    # задний блок
+    pg.draw.rect(surf, pal["shade"], (x - 6, y + 16, 12, 5), border_radius=2)
+    pg.draw.line(surf, trim, (x - 4, y + 18), (x + 4, y + 18), 1)
+    _draw_ship_sockets(surf, x, y, pal)
+
+
+def draw_player_ship(surf, x, y, t, shield=False, pal=None, weapon=None):
+    if pal is None:
+        pal = SKINS["default"]
+    x = int(round(x))
+    y = int(round(y))
+    shape = pal.get("shape", "classic")
+    if shape == "cobalt":
+        _draw_ship_cobalt(surf, x, y, t, pal)
+    elif shape == "crimson":
+        _draw_ship_crimson(surf, x, y, t, pal)
+    elif shape == "venom":
+        _draw_ship_venom(surf, x, y, t, pal)
+    elif shape == "violet":
+        _draw_ship_violet(surf, x, y, t, pal)
+    elif shape == "solar":
+        _draw_ship_solar(surf, x, y, t, pal)
+    else:
+        _draw_ship_classic(surf, x, y, t, pal)
+    # оружейные слоты впереди крыльев: пилоны от передней кромки крыла,
+    # гнездо крепления и сама пушка (моделька активного ствола)
+    if weapon in WEAPONS:
+        img = get_weapon_upright(weapon, CYAN, SHIP_GUN_SIZE)
+        gy = y + SHIP_GUN_Y
+        ax, ay = pal.get("gun_anchor", (11, 6))
+        rail = pal.get("gun_rail", pal["wing_hi"])
+        frame = pal.get("gun_frame", (74, 100, 148))
+        for sgn in (-1, 1):
+            gx = x + sgn * SHIP_GUN_DX
+            # пилон от передней кромки крыла к креплению
+            pg.draw.line(surf, (30, 42, 68), (x + sgn * ax, y + ay), (gx, gy + 8), 4)
+            pg.draw.line(surf, rail, (x + sgn * (ax - 1), y + ay - 1), (gx, gy + 6), 1)
+            # гнездо крепления под пушкой
+            pg.draw.rect(surf, (16, 24, 44), (gx - 8, gy + 3, 16, 8), border_radius=3)
+            pg.draw.rect(surf, frame, (gx - 8, gy + 3, 16, 8), 1, border_radius=3)
+            surf.blit(img, img.get_rect(center=rp(gx, gy)))
     if shield:
         r = 31 + int(2.5 * math.sin(t * 6.0))
         pg.draw.circle(surf, (90, 240, 150), (x, y), r, 2)
@@ -2400,16 +3659,17 @@ class Enemy:
         if self.kind == "turret_ult":
             return
         p = game.player
+        tx, ty = game.enemy_target(self)
         spd = self.spec["shot_speed"]
         if self.kind in ("diver", "shield"):
-            ang = math.atan2(p.y - self.y, p.x - self.x)
+            ang = math.atan2(ty - self.y, tx - self.x)
             game.e_bullets.append(Bullet(
                 self.x, self.y + self.r * 0.5, math.cos(ang) * spd, math.sin(ang) * spd,
                 r=5, dmg=self.bullet_dmg, friendly=False, color=self.spec["color"]))
             game.sfx.play("enemy_shoot", 0.45)
             return
         if self.kind == "miner":
-            ang = math.atan2(p.y - self.y, p.x - self.x)
+            ang = math.atan2(ty - self.y, tx - self.x)
             for da in (-0.2, 0.2):
                 a = ang + da
                 game.e_bullets.append(Bullet(
@@ -2418,7 +3678,7 @@ class Enemy:
             game.sfx.play("enemy_shoot", 0.45)
             return
         if self.kind == "splitter":
-            ang = math.atan2(p.y - self.y, p.x - self.x)
+            ang = math.atan2(ty - self.y, tx - self.x)
             for da in (-0.13, 0.13):
                 a = ang + da
                 game.e_bullets.append(Bullet(
@@ -2436,7 +3696,7 @@ class Enemy:
             game.sfx.play("enemy_shoot", 0.35)
             return
         if self.kind == "scout":
-            ang = math.atan2(p.y - self.y, p.x - self.x)
+            ang = math.atan2(ty - self.y, tx - self.x)
             game.e_bullets.append(
                 Bullet(self.x, self.y + self.r * 0.6, math.cos(ang) * spd, math.sin(ang) * spd,
                        r=5, dmg=self.bullet_dmg, friendly=False, color=ORANGE)
@@ -2444,14 +3704,14 @@ class Enemy:
         elif self.kind == "fighter":
             for side in (-1, 1):
                 bx = self.x + side * 12
-                ang = math.atan2(p.y - self.y, p.x - bx)
+                ang = math.atan2(ty - self.y, tx - bx)
                 game.e_bullets.append(
                     Bullet(bx, self.y + 6, math.cos(ang) * spd, math.sin(ang) * spd,
                            r=5, dmg=self.bullet_dmg, friendly=False, color=(255, 190, 80))
                 )
         elif self.kind == "tank":
             cy = self.y + self.r * 0.5
-            ang = math.atan2(p.y - cy, p.x - self.x)
+            ang = math.atan2(ty - cy, tx - self.x)
             for da in (-0.27, 0.0, 0.27):
                 a = ang + da
                 game.e_bullets.append(
@@ -2462,7 +3722,7 @@ class Enemy:
             bn = max(1, self.boss_n)
             self.pattern = (self.pattern + 1) % 3
             cx, cy = self.x, self.y + self.r * 0.4
-            ang = math.atan2(p.y - cy, p.x - cx)
+            ang = math.atan2(ty - cy, tx - cx)
             col = (255, 130, 175)
             spd = min(spd + 15.0 * (bn - 1), 320.0)         # с каждым боссом пули быстрее
             dmg = self.bullet_dmg
@@ -2525,7 +3785,8 @@ class Enemy:
                     self.shoot(gn)
                     self.shoot_timer = random.uniform(1.7, 2.6)
             if self.dive_wait <= 0.0 and p.alive:
-                ang = math.atan2(p.y - self.y, p.x - self.x)
+                txx, tyy = gn.enemy_target(self)
+                ang = math.atan2(tyy - self.y, txx - self.x)
                 spd = self.spec["speed"] * 2.2
                 self.dive_vx, self.dive_vy = math.cos(ang) * spd, math.sin(ang) * spd
                 self.dive_state = "dive"
@@ -2648,7 +3909,8 @@ class Enemy:
         if p.alive and owner.y > 10.0:
             self.shoot_timer -= dt
             if self.shoot_timer <= 0.0:
-                ang = math.atan2(p.y - self.y, p.x - self.x)
+                txx, tyy = gn.enemy_target(self)
+                ang = math.atan2(tyy - self.y, txx - self.x)
                 spd = self.spec["shot_speed"]
                 bn = max(1, owner.boss_n)
                 if self.kind == "turret_ult":
@@ -2776,7 +4038,8 @@ class Enemy:
         p = gn.player
         bn = max(1, self.boss_n)
         spd = min(self.spec["shot_speed"] + 15.0 * (bn - 1), 320.0)
-        ang = math.atan2(p.y - self.y, p.x - self.x)
+        tx, ty = gn.enemy_target(self)
+        ang = math.atan2(ty - self.y, tx - self.x)
         for da in (-0.16, 0.0, 0.16):
             a = ang + da
             gn.e_bullets.append(Bullet(
@@ -2798,7 +4061,8 @@ class Enemy:
         p = gn.player
         bn = max(1, self.boss_n)
         spd = min(self.spec["shot_speed"] + 15.0 * (bn - 1), 320.0)
-        ang = math.atan2(p.y - self.y, p.x - self.x)
+        tx, ty = gn.enemy_target(self)
+        ang = math.atan2(ty - self.y, tx - self.x)
         for i in range(cnt):
             a = ang if cnt <= 1 else ang - spread + 2.0 * spread * i / (cnt - 1)
             gn.e_bullets.append(Bullet(
@@ -3397,6 +4661,65 @@ def draw_powerup(surf, pu):
 _icon_cache = {}
 
 
+def draw_skin_mini(surf, ix, iy, pal):
+    """Мини-силуэт корабля для иконки магазина: форма и цвета выбранного скина."""
+    shape = pal.get("shape", "classic")
+    w, hi = pal["wing"], pal["wing_hi"]
+    if shape == "cobalt":
+        for sgn in (-1, 1):
+            pg.draw.polygon(surf, w, [(ix + sgn * 4, iy + 1), (ix + sgn * 13, iy + 8),
+                                      (ix + sgn * 12, iy + 11), (ix + sgn * 4, iy + 8)])
+            pg.draw.polygon(surf, hi, [(ix + sgn * 6, iy + 4), (ix + sgn * 11, iy + 8),
+                                       (ix + sgn * 6, iy + 7)])
+        pg.draw.polygon(surf, pal["hull"], [(ix, iy - 13), (ix + 4, iy - 4), (ix + 4, iy + 10),
+                                            (ix - 4, iy + 10), (ix - 4, iy - 4)])
+        pg.draw.polygon(surf, pal["shade"], [(ix, iy - 13), (ix + 4, iy - 4), (ix + 4, iy + 10), (ix, iy + 10)])
+        pg.draw.ellipse(surf, pal["cockpit"], (ix - 2, iy - 6, 4, 7))
+    elif shape == "crimson":
+        for sgn in (-1, 1):
+            pg.draw.polygon(surf, pal["trim"], [(ix + sgn * 8, iy + 1), (ix + sgn * 13, iy + 5),
+                                                (ix + sgn * 12, iy + 11), (ix + sgn * 8, iy + 9)])
+            pg.draw.polygon(surf, w, [(ix + sgn * 4, iy - 2), (ix + sgn * 9, iy + 2),
+                                      (ix + sgn * 9, iy + 10), (ix + sgn * 4, iy + 10)])
+        pg.draw.polygon(surf, pal["hull"], [(ix, iy - 13), (ix + 5, iy - 4), (ix + 5, iy + 11),
+                                            (ix - 5, iy + 11), (ix - 5, iy - 4)])
+        pg.draw.polygon(surf, pal["shade"], [(ix, iy - 13), (ix + 5, iy - 4), (ix + 5, iy + 11), (ix, iy + 11)])
+        pg.draw.ellipse(surf, pal["cockpit"], (ix - 2, iy - 5, 4, 7))
+    elif shape == "venom":
+        for sgn in (-1, 1):
+            pg.draw.polygon(surf, w, [(ix + sgn * 3, iy + 2), (ix + sgn * 13, iy + 9),
+                                      (ix + sgn * 11, iy + 12), (ix + sgn * 3, iy + 8)])
+            pg.draw.polygon(surf, hi, [(ix + sgn * 4, iy + 3), (ix + sgn * 10, iy - 8),
+                                       (ix + sgn * 7, iy - 9), (ix + sgn * 2, iy)])
+        pg.draw.polygon(surf, pal["hull"], [(ix, iy - 12), (ix + 4, iy - 2), (ix + 4, iy + 11),
+                                            (ix - 4, iy + 11), (ix - 4, iy - 2)])
+        pg.draw.polygon(surf, pal["shade"], [(ix, iy - 12), (ix + 4, iy - 2), (ix + 4, iy + 11), (ix, iy + 11)])
+        pg.draw.ellipse(surf, pal["cockpit"], (ix - 2, iy - 5, 4, 7))
+    elif shape == "violet":
+        pg.draw.polygon(surf, w, [(ix, iy - 13), (ix + 13, iy + 9), (ix + 6, iy + 7),
+                                  (ix, iy + 11), (ix - 6, iy + 7), (ix - 13, iy + 9)])
+        pg.draw.polygon(surf, hi, [(ix - 3, iy - 4), (ix - 10, iy + 8), (ix - 4, iy + 5)])
+        pg.draw.polygon(surf, pal["hull"], [(ix, iy - 12), (ix + 3, iy), (ix + 3, iy + 8),
+                                            (ix - 3, iy + 8), (ix - 3, iy)])
+        pg.draw.ellipse(surf, pal["cockpit"], (ix - 1, iy - 5, 2, 6))
+    elif shape == "solar":
+        for sgn in (-1, 1):
+            pg.draw.polygon(surf, w, [(ix + sgn * 4, iy - 1), (ix + sgn * 13, iy + 5),
+                                      (ix + sgn * 11, iy + 10), (ix + sgn * 4, iy + 9)])
+            pg.draw.polygon(surf, hi, [(ix + sgn * 5, iy + 1), (ix + sgn * 11, iy + 6),
+                                       (ix + sgn * 5, iy + 7)])
+        pg.draw.polygon(surf, pal["hull"], [(ix, iy - 12), (ix + 5, iy - 3), (ix + 4, iy + 11),
+                                            (ix - 4, iy + 11), (ix - 5, iy - 3)])
+        pg.draw.polygon(surf, pal["shade"], [(ix, iy - 12), (ix + 5, iy - 3), (ix + 4, iy + 11), (ix, iy + 11)])
+        pg.draw.ellipse(surf, pal["cockpit"], (ix - 2, iy - 5, 4, 7))
+    else:
+        pg.draw.polygon(surf, w, [(ix - 5, iy + 1), (ix - 12, iy + 7), (ix - 11, iy + 11), (ix - 5, iy + 8)])
+        pg.draw.polygon(surf, w, [(ix + 5, iy + 1), (ix + 12, iy + 7), (ix + 11, iy + 11), (ix + 5, iy + 8)])
+        pg.draw.polygon(surf, pal["hull"], [(ix, iy - 12), (ix + 5, iy - 3), (ix + 6, iy + 8), (ix + 4, iy + 11), (ix - 4, iy + 11), (ix - 6, iy + 8), (ix - 5, iy - 3)])
+        pg.draw.polygon(surf, pal["shade"], [(ix, iy - 12), (ix + 5, iy - 3), (ix + 6, iy + 8), (ix + 4, iy + 11), (ix, iy + 11)])
+        pg.draw.ellipse(surf, pal["cockpit"], (ix - 2, iy - 5, 4, 8))
+
+
 def draw_upgrade_icon(surf, key, ix, iy, col):
     """Пиктограмма пассивного навыка или товара магазина (векторно, ~26×26 px)."""
     if key == "armor":          # крест-«аптечка»
@@ -3501,14 +4824,40 @@ def draw_upgrade_icon(surf, key, ix, iy, col):
             dx, dy = math.cos(ang) * 12, math.sin(ang) * 12
             pg.draw.line(surf, col, (ix - dx, iy - dy), (ix + dx, iy + dy), 2)
         pg.draw.circle(surf, col, (ix, iy), 3)
-    elif key in ("skin_red", "skin_emerald", "skin_gold", "skin_default"):
-        # мини-корабль в цветах соответствующего скина
-        pal = SKINS.get(key[len("skin_"):], SKINS["default"])
-        pg.draw.polygon(surf, pal["wing"], [(ix - 5, iy + 1), (ix - 12, iy + 7), (ix - 11, iy + 11), (ix - 5, iy + 8)])
-        pg.draw.polygon(surf, pal["wing"], [(ix + 5, iy + 1), (ix + 12, iy + 7), (ix + 11, iy + 11), (ix + 5, iy + 8)])
-        pg.draw.polygon(surf, pal["hull"], [(ix, iy - 12), (ix + 5, iy - 3), (ix + 6, iy + 8), (ix + 4, iy + 11), (ix - 4, iy + 11), (ix - 6, iy + 8), (ix - 5, iy - 3)])
-        pg.draw.polygon(surf, pal["shade"], [(ix, iy - 12), (ix + 5, iy - 3), (ix + 6, iy + 8), (ix + 4, iy + 11), (ix, iy + 11)])
-        pg.draw.ellipse(surf, pal["cockpit"], (ix - 2, iy - 5, 4, 8))
+    elif key == "act_shell":    # купол-панцирь над корабликом
+        pg.draw.arc(surf, col, pg.Rect(ix - 13, iy - 12, 26, 26), 3.14, 6.28, 3)
+        pg.draw.line(surf, col, (ix - 13, iy + 1), (ix + 13, iy + 1), 3)
+        pg.draw.polygon(surf, WHITE, [(ix, iy - 7), (ix + 4, iy), (ix - 4, iy)])
+        pg.draw.line(surf, col, (ix - 9, iy + 8), (ix + 9, iy + 8), 2)
+        pg.draw.line(surf, col, (ix - 9, iy + 8), (ix - 6, iy + 5), 2)
+        pg.draw.line(surf, col, (ix + 9, iy + 8), (ix + 6, iy + 5), 2)
+    elif key == "act_reservoir":  # магазин с бесконечностью
+        pg.draw.rect(surf, col, (ix - 9, iy - 12, 18, 6), border_radius=2)
+        pg.draw.rect(surf, col, (ix - 10, iy - 5, 20, 16), 2, border_radius=3)
+        pg.draw.circle(surf, WHITE, (ix - 4, iy + 3), 3, 2)
+        pg.draw.circle(surf, WHITE, (ix + 4, iy + 3), 3, 2)
+    elif key == "act_repair":   # крест ремкомплекта
+        pg.draw.rect(surf, col, (ix - 11, iy - 11, 22, 22), 2, border_radius=4)
+        pg.draw.rect(surf, col, (ix - 3, iy - 8, 6, 16), border_radius=1)
+        pg.draw.rect(surf, col, (ix - 8, iy - 3, 16, 6), border_radius=1)
+        pg.draw.rect(surf, WHITE, (ix - 1, iy - 6, 2, 6), border_radius=1)
+    elif key == "act_illusions":  # две копии-призрака корабля
+        for dx, c2 in ((-7, col), (7, WHITE)):
+            pg.draw.polygon(surf, c2, [(ix + dx, iy - 11), (ix + dx + 5, iy + 2), (ix + dx + 3, iy + 9),
+                                       (ix + dx - 3, iy + 9), (ix + dx - 5, iy + 2)], 2 if dx == 7 else 0)
+            pg.draw.line(surf, c2, (ix + dx - 8, iy + 4), (ix + dx + 8, iy + 4), 2)
+    elif key == "act_mind":     # голова-разум с волнами
+        pg.draw.circle(surf, col, (ix, iy - 2), 8, 2)
+        pg.draw.circle(surf, WHITE, (ix - 3, iy - 3), 2)
+        pg.draw.circle(surf, WHITE, (ix + 3, iy - 3), 2)
+        pg.draw.arc(surf, col, pg.Rect(ix - 13, iy - 15, 26, 26), 0.5, 2.6, 2)
+        pg.draw.arc(surf, col, pg.Rect(ix - 13, iy - 11, 26, 26), 3.7, 5.8, 2)
+    elif isinstance(key, str) and key.startswith("map_") and key[4:] in MAPS:
+        # мини-иконка карты боя
+        draw_map_mini(surf, ix, iy, key[4:])
+    elif isinstance(key, str) and key.startswith("skin_") and key[5:] in SKINS:
+        # мини-корабль своей формы и раскраски (все скины, включая новые корпуса)
+        draw_skin_mini(surf, ix, iy, SKINS[key[5:]])
     elif key == "view_25d":     # перспективная сетка (вид 2.5D)
         pg.draw.polygon(surf, col, [(ix - 12, iy + 10), (ix - 4, iy - 10), (ix + 4, iy - 10), (ix + 12, iy + 10)], 2)
         pg.draw.line(surf, col, (ix - 6, iy - 2), (ix + 6, iy - 2), 2)
@@ -3565,73 +4914,323 @@ def draw_upgrade_icon(surf, key, ix, iy, col):
         draw_weapon_icon(surf, key[2:], ix, iy, col)
 
 
+# Пиксель-арт модельки оружия (в стиле референсов): каждый ствол — спрайт из
+# цветных «пикселей», rows — ряды сверху вниз, символ — ключ палитры,
+# '.' — прозрачный фон. Все пушки нарисованы в профиль и смотрят вправо.
+WEAPON_SPRITES = {
+    # импульсный бластер: бело-синий корпус, голубая энергоячейка, тёмная рукоять
+    "blaster": {
+        "pal": {"#": (10, 14, 28), "W": (242, 248, 255), "L": (178, 206, 238), "B": (56, 138, 244),
+                "b": (24, 68, 154), "C": (126, 246, 255), "Y": (255, 214, 84), "R": (232, 74, 68),
+                "r": (150, 36, 40), "G": (112, 122, 148), "g": (56, 64, 90)},
+        "rows": [
+            "....................",
+            "..........######....",
+            ".....#####WWWWWW##..",
+            "..#RR#WWBBBBBBBBBB##",
+            ".#RRR#WBBCCBBBBBBBB#",
+            ".#RrR#WBBCCBBBBBBBb#",
+            ".#RRR#WWBBBBBBBBbb##",
+            ".##R##WLLWWWWWW##...",
+            "...#gGGg###.###.....",
+            "...#gGGg#...........",
+            "...#ggg#............",
+            "...####.............",
+        ],
+    },
+    # картечь: двуствольный дробовик, красный корпус, серебристые стволы
+    "scatter": {
+        "pal": {"#": (10, 14, 28), "W": (245, 250, 255), "S": (192, 202, 218), "s": (110, 122, 144),
+                "R": (230, 62, 52), "r": (146, 32, 34), "O": (255, 164, 62), "Y": (255, 226, 110),
+                "B": (116, 78, 54), "b": (66, 44, 34)},
+        "rows": [
+            "....................",
+            "..#########.........",
+            "..#RRRRRRR#.........",
+            "..#RrRRRRR###WWWWW#.",
+            "..#RROOYYRRR#sSSSS#.",
+            "..#RrRRRRR###WWWWW#.",
+            "..#RRRRRRR#########.",
+            "..#RrRRRRR###WWWWW#.",
+            "..#RROOYYRRR#sSSSS#.",
+            "..#RrRRRRR###WWWWW#.",
+            "..#RRRRRRR#.........",
+            "..##B##B##..........",
+            "....#b#b#...........",
+            "....#####...........",
+        ],
+    },
+    # скорострел: компактный пистолет-пулемёт, тёмно-синий корпус, жёлтый магазин
+    "rapid": {
+        "pal": {"#": (10, 14, 28), "S": (176, 188, 212), "s": (96, 108, 134), "D": (52, 66, 116),
+                "d": (28, 36, 72), "Y": (255, 208, 72), "O": (238, 150, 52), "C": (120, 242, 255),
+                "G": (84, 94, 118), "g": (46, 54, 78)},
+        "rows": [
+            "....................",
+            ".....#####..........",
+            "....#SSSSS###.......",
+            ".#..#dddddSSSS##....",
+            "#G#.#dCCddddddSS##..",
+            "#G#.#SSSSSSSSSSSSS#.",
+            ".##.#Sddddd#####SS#.",
+            "....#SSSSS#....####.",
+            "...##.dddd#.........",
+            "...#Y#.GGG#.........",
+            "...#Y#.GgG#.........",
+            "...#O#.GGG#.........",
+            "...###..##..........",
+        ],
+    },
+    # тяжёлый бластер: зелёная пушка с широким жерлом и голубым окном
+    "heavy": {
+        "pal": {"#": (10, 14, 28), "O": (112, 190, 62), "o": (58, 118, 40), "L": (188, 234, 104),
+                "M": (86, 98, 120), "m": (46, 56, 78), "Y": (255, 214, 84), "C": (130, 244, 255),
+                "W": (245, 250, 255)},
+        "rows": [
+            "....................",
+            "......######........",
+            ".....#MMMMMM#.......",
+            ".####ooooooo#####...",
+            "#OOOLLLOOOOOMMMMM##.",
+            "#OOooooOOOOMWCCWMM#.",
+            "#OOLLLLOOOOMWCCWMM#.",
+            "#OOooooOOOOMWCCWMM#.",
+            "#OOOOOOOOO##MMMMM##.",
+            ".##OO###OO#..###....",
+            "...#Mm#.#m#.........",
+            "...####.####........",
+        ],
+    },
+    # плазменный резак: бирюзовый эмиттер, фиолетовая ячейка, голубое лезвие плазмы
+    "plasma": {
+        "pal": {"#": (10, 14, 28), "T": (48, 190, 186), "t": (22, 112, 122), "C": (130, 250, 255),
+                "c": (54, 206, 228), "W": (245, 255, 255), "P": (236, 108, 190), "p": (150, 52, 118),
+                "G": (92, 102, 126), "g": (50, 58, 82)},
+        "rows": [
+            "....................",
+            "....#####...........",
+            "...#PPPP#...........",
+            "..#pPPPPp##.........",
+            "..#TTttTTTC##.......",
+            ".#TTTttTTTCC##......",
+            ".#WWTTttTTCCCCCCCC##",
+            ".#WWTTttTTCCCCCCCC##",
+            ".#TTTttTTTCC##......",
+            "..#TTttTTTC##.......",
+            "..#pPPPPp##.........",
+            "..#ggGgg#...........",
+            "..#ggGgg#...........",
+            "...#####............",
+        ],
+    },
+    # ракетница: красная пусковая труба с жёлтыми кольцами и белой ракетой
+    "rocket": {
+        "pal": {"#": (10, 14, 28), "R": (214, 58, 50), "r": (132, 32, 34), "O": (250, 148, 58),
+                "Y": (255, 220, 92), "S": (176, 188, 208), "s": (96, 108, 132), "W": (245, 250, 255),
+                "C": (130, 244, 255), "G": (100, 108, 130)},
+        "rows": [
+            "....................",
+            "....######..........",
+            "...#RRRRRR##........",
+            "..#RRrrrrrrRR###....",
+            "..#RROOYYOORRRRWW##.",
+            "..#RrOOYYOOrRRRWWWW#",
+            "..#RROOYYOORRRRRR##.",
+            "..#RRrrrrrrRR###....",
+            "...#RRRRRR##........",
+            "....##SS##..........",
+            ".....#sG#...........",
+            ".....#sG#...........",
+            ".....###............",
+        ],
+    },
+    # цепная молния: фиолетовая катушка Теслы и голубая дуга разряда
+    "chain": {
+        "pal": {"#": (10, 14, 28), "P": (152, 92, 238), "p": (82, 46, 156), "L": (196, 150, 255),
+                "S": (172, 184, 212), "s": (86, 96, 126), "C": (136, 246, 255), "Y": (255, 242, 140),
+                "W": (245, 250, 255)},
+        "rows": [
+            "....................",
+            ".....#####..........",
+            "..###PPPPP###.......",
+            ".#PPppPPppPP###.....",
+            ".#PLppCCppLPpP#..#C#",
+            ".#PPppCCppPPpP#.#CY#",
+            ".#PLppCCppLPpP##CYY#",
+            ".#PPppPPppPP###.#CY#",
+            "..#PPppPPpp##...#C#.",
+            "...###ppPP##....##..",
+            "......####..........",
+        ],
+    },
+    # рельсотрон: сине-фиолетовая винтовка с рельсами и голубым лучом
+    "railgun": {
+        "pal": {"#": (10, 14, 28), "B": (66, 102, 236), "b": (32, 46, 142), "P": (166, 96, 248),
+                "p": (98, 50, 174), "C": (140, 242, 255), "S": (184, 196, 220), "G": (90, 100, 124),
+                "g": (48, 56, 80), "W": (245, 250, 255)},
+        "rows": [
+            "....................",
+            ".....#####..........",
+            "....#SSSSS#.........",
+            "..#BBBBBBBBB###.....",
+            ".#BBbbbbbbbbBBPPPPP#",
+            ".#BBbbCCCCbbBB#CCCC#",
+            ".#BBbbCCCCbbBB#CCCC#",
+            ".#BBbbbbbbbbBBPPPPP#",
+            "..#BBBBBBBBB###.....",
+            "...#BBBBB##.........",
+            "....#GGg#...........",
+            "....#GGg#...........",
+            "....#####...........",
+        ],
+    },
+    # веер: бирюзовый эмиттер и три жёлтых луча-раструба
+    "fan": {
+        "pal": {"#": (10, 14, 28), "T": (46, 186, 184), "t": (22, 108, 120), "Y": (255, 210, 74),
+                "y": (206, 132, 36), "C": (140, 248, 255), "W": (245, 250, 255), "G": (88, 98, 122),
+                "g": (50, 58, 80)},
+        "rows": [
+            "..............####..",
+            "............##YYYY##",
+            "..........##YYYY##..",
+            "..#####.##YYYY##....",
+            ".#TTTTT#YYY##.......",
+            ".#TCttCT#YYYYYYYY###",
+            ".#TTttTT#YYYYYYYYYY#",
+            ".#TTTTT#YYY##.......",
+            "..#####.##YYYY##....",
+            "..........##YYYY##..",
+            "............##YYYY##",
+            "..............####..",
+        ],
+    },
+    # аннигилятор: золотисто-белая тяжёлая пушка с барабаном и стволом
+    "annihilator": {
+        "pal": {"#": (10, 14, 28), "W": (244, 248, 255), "w": (184, 198, 222), "O": (255, 200, 60),
+                "o": (196, 128, 30), "Y": (255, 240, 150), "R": (232, 74, 58), "G": (96, 106, 130),
+                "g": (52, 60, 84)},
+        "rows": [
+            "....................",
+            ".....#######........",
+            "....#OYYYOOO#.......",
+            "....#OOOOOOO#.......",
+            ".#ww#OOOOOOO##OOOO##",
+            ".#WW#wwwwwwww#OYYOO#",
+            ".#WWwwwwwwwww#OOOOo#",
+            ".#WWWWWWWWWW##OOOO##",
+            "..#WWWWWWWW#........",
+            "...#gGg##OO#........",
+            "...#gGg#OoO#........",
+            "...#gGg#OOO#........",
+            "...####.###.........",
+        ],
+    },
+    # чёрная дыра: пурпурный проектор с тёмной сферой в фиолетовом кольце
+    "blackhole": {
+        "pal": {"#": (10, 14, 28), "M": (232, 72, 196), "m": (140, 34, 128), "P": (170, 100, 250),
+                "p": (88, 48, 168), "K": (16, 10, 34), "C": (130, 230, 255), "W": (245, 250, 255),
+                "G": (90, 100, 124), "g": (48, 56, 80)},
+        "rows": [
+            "....................",
+            "....######..........",
+            "...#MMmMM##...###...",
+            "..#MMmPPmM#.#PPPPP#.",
+            ".#MMmPPmM###PCCKKKP#",
+            ".#MmPCCmM#.#PCWKKKP#",
+            ".#MmmKKmm#.#PKKKKKP#",
+            ".#MmPCCmM#.#PKKKKKP#",
+            ".#MMmPPmM###PCKKKKP#",
+            "..#MMmMM#...#PCCPP#.",
+            "..#ggGgg#.....###...",
+            "..#ggGgg#...........",
+            "...####.............",
+        ],
+    },
+}
+
+_weapon_native_cache = {}
+
+
+def _weapon_sprite_native(wk):
+    """Натуральный пиксель-арт спрайт оружия (side×side, SRCALPHA): 1 клетка = 1 пиксель."""
+    surf = _weapon_native_cache.get(wk)
+    if surf is not None:
+        return surf
+    spr = WEAPON_SPRITES.get(wk)
+    if not spr:
+        return None
+    rows = spr["rows"]
+    pal = spr["pal"]
+    h = len(rows)
+    w = max(len(r) for r in rows)
+    side = max(w, h)
+    surf = pg.Surface((side, side), pg.SRCALPHA)
+    ox = (side - w) // 2
+    oy = (side - h) // 2
+    for j, row in enumerate(rows):
+        for i, ch in enumerate(row):
+            if ch == '.':
+                continue
+            c = pal.get(ch)
+            if c is not None:
+                surf.set_at((ox + i, oy + j), (c[0], c[1], c[2], 255))
+    _weapon_native_cache[wk] = surf
+    return surf
+
+
 def draw_weapon_icon(surf, wk, ix, iy, col):
-    """Маленькая векторная пиктограмма оружия (по ключу из WEAPONS)."""
-    if wk == "blaster":          # одна пуля вверх
-        pg.draw.line(surf, col, (ix, iy + 10), (ix, iy - 3), 4)
-        pg.draw.circle(surf, col, (ix, iy - 8), 4)
-        pg.draw.circle(surf, WHITE, (ix - 1, iy - 9), 1)
-    elif wk == "scatter":        # веер из четырёх дробинок
-        for dx in (-9, -3, 3, 9):
-            pg.draw.circle(surf, col, (ix + dx, iy - 7 + abs(dx) // 2), 2)
-        pg.draw.line(surf, col, (ix, iy + 10), (ix, iy + 2), 4)
-    elif wk == "rapid":          # две пули одна за другой
-        pg.draw.line(surf, col, (ix - 4, iy + 10), (ix - 4, iy - 2), 3)
-        pg.draw.circle(surf, col, (ix - 4, iy - 7), 3)
-        pg.draw.line(surf, col, (ix + 5, iy + 10), (ix + 5, iy + 1), 3)
-        pg.draw.circle(surf, col, (ix + 5, iy - 4), 3)
-    elif wk == "heavy":          # толстая крупная пуля
-        pg.draw.ellipse(surf, col, (ix - 7, iy - 12, 14, 24))
-        pg.draw.ellipse(surf, WHITE, (ix - 2, iy - 8, 4, 8))
-    elif wk == "plasma":         # пуля с пробивающим шлейфом
-        pg.draw.ellipse(surf, col, (ix - 5, iy - 12, 10, 15))
-        pg.draw.line(surf, col, (ix, iy + 1), (ix, iy + 11), 4)
-        pg.draw.line(surf, WHITE, (ix, iy + 3), (ix, iy + 9), 1)
-    elif wk == "rocket":         # ракета
-        pg.draw.polygon(surf, col, [(ix, iy - 13), (ix + 6, iy - 2), (ix + 6, iy + 7), (ix - 6, iy + 7), (ix - 6, iy - 2)])
-        pg.draw.polygon(surf, WHITE, [(ix, iy - 8), (ix + 3, iy - 2), (ix - 3, iy - 2)])
-        pg.draw.line(surf, col, (ix - 4, iy + 9), (ix - 1, iy + 12), 2)
-        pg.draw.line(surf, col, (ix + 4, iy + 9), (ix + 1, iy + 12), 2)
-    elif wk == "chain":          # молния
-        pg.draw.polygon(surf, col, [(ix + 3, iy - 13), (ix - 6, iy), (ix - 1, iy), (ix - 3, iy + 13), (ix + 6, iy - 1), (ix + 1, iy - 1)])
-    elif wk == "railgun":        # длинный рельс-луч
-        pg.draw.line(surf, col, (ix, iy - 13), (ix, iy + 13), 4)
-        pg.draw.line(surf, WHITE, (ix, iy - 10), (ix, iy + 8), 2)
-        pg.draw.line(surf, col, (ix - 8, iy + 4), (ix + 8, iy + 4), 3)
-    elif wk == "fan":            # веер из пяти лучей
-        for ang in (-0.7, -0.35, 0.0, 0.35, 0.7):
-            pg.draw.line(surf, col, (ix, iy + 10), (ix + math.sin(ang) * 12, iy + 10 - math.cos(ang) * 16), 2)
-        pg.draw.circle(surf, WHITE, (ix, iy + 10), 3)
-    elif wk == "annihilator":    # три снаряда
-        for dx in (-8, 0, 8):
-            pg.draw.polygon(surf, col, [(ix + dx, iy - 10), (ix + dx + 4, iy + 2), (ix + dx - 4, iy + 2)])
-            pg.draw.line(surf, col, (ix + dx, iy + 3), (ix + dx, iy + 10), 2)
-    elif wk == "blackhole":      # воронка
-        pg.draw.circle(surf, col, (ix, iy), 12, 2)
-        pg.draw.circle(surf, col, (ix, iy), 7, 2)
-        pg.draw.circle(surf, WHITE, (ix, iy), 3)
-        pg.draw.arc(surf, col, pg.Rect(ix - 14, iy - 14, 28, 28), 0.4, 2.3, 2)
+    """Пиксель-арт моделька оружия (32×32, центр ix/iy): блит спрайта без сглаживания."""
+    native = _weapon_sprite_native(wk)
+    if native is None:
+        return
+    side = max(1, int(round(30 * pg._ss_render.scale)))
+    img = pg.transform.scale(native, (side, side))
+    surf.blit(img, rp(ix - 15, iy - 15))
 
 
 def get_icon_surface(key, col, size=18):
-    """Маленькая иконка навыка/товара: вектор на 32×32, масштаб и кэш по (key, col, size, scale)."""
+    """Маленькая иконка навыка/товара: вектор на 32×32 либо пиксель-арт спрайт оружия."""
     st = pg._ss_render
     sc = st.scale if st.scale > 1.0 else 1.0
+    is_weapon = isinstance(key, str) and key.startswith("w_") and key[2:] in WEAPON_SPRITES
     ck = (key, tuple(col), int(size), round(sc, 2))
     surf = _icon_cache.get(ck)
     if surf is None:
-        big = max(32, int(round(32 * sc)))
-        base = pg.Surface((big, big), pg.SRCALPHA)
-        old = (st.scale, st.ox, st.oy)
-        st.scale, st.ox, st.oy = (sc if big != 32 else 1.0), 0.0, 0.0
-        try:
-            draw_upgrade_icon(base, key, 16, 16, col)
-        finally:
-            st.scale, st.ox, st.oy = old
         tgt = max(1, int(round(size * sc)))
-        surf = pg.transform.smoothscale(base, (tgt, tgt))
+        if is_weapon:
+            # пиксель-арт масштабируем «жёстко», без сглаживания — пиксели остаются чёткими
+            native = _weapon_sprite_native(key[2:])
+            surf = pg.transform.scale(native, (tgt, tgt))
+        else:
+            big = max(32, int(round(32 * sc)))
+            base = pg.Surface((big, big), pg.SRCALPHA)
+            old = (st.scale, st.ox, st.oy)
+            st.scale, st.ox, st.oy = (sc if big != 32 else 1.0), 0.0, 0.0
+            try:
+                draw_upgrade_icon(base, key, 16, 16, col)
+            finally:
+                st.scale, st.ox, st.oy = old
+            surf = pg.transform.smoothscale(base, (tgt, tgt))
         _icon_cache[ck] = surf
     return surf
+
+
+_weapon_up_cache = {}
+
+
+def get_weapon_upright(wk, col, size=20):
+    """Иконка оружия, повёрнутая стволом вверх — для крепления на корабле игрока."""
+    st = pg._ss_render
+    sc = st.scale if st.scale > 1.0 else 1.0
+    ck = (wk, int(size), round(sc, 2))
+    img = _weapon_up_cache.get(ck)
+    if img is None:
+        base = get_icon_surface("w_" + wk, col, size)
+        img = pg.transform.rotate(base, 90)
+        if len(_weapon_up_cache) > 128:
+            _weapon_up_cache.clear()
+        _weapon_up_cache[ck] = img
+    return img
 
 
 # ---------------------------------------------------------------------------
@@ -3750,11 +5349,17 @@ class Renderer25D:
     def build_background(self):
         kk = self.k
         rng = random.Random(20261227)
+        map_id = self.g.active_map() if hasattr(self.g, "active_map") else "default"
+        theme = MAP25D_THEMES.get(map_id, MAP25D_THEMES["default"])
+        self.map_id = map_id
+        self.map_theme = theme
         sky_h = P3D_HORIZON_Y + 26
         sky_w, sky_h_nat = max(1, int(round(WIDTH * kk))), max(1, int(round(sky_h * kk)))
         sky = pg.Surface((sky_w, sky_h_nat)).convert()
-        top, mid, bot = (3, 5, 18), (12, 12, 42), (58, 48, 122)
+        top, mid, bot = theme["sky"]
         for y in range(sky_h_nat):
+            if (y & 0xFF) == 0:
+                _pump_events()
             k = y / float(sky_h_nat - 1)
             if k < 0.55:
                 c = p3d_lerp_color(top, mid, k / 0.55)
@@ -3764,25 +5369,33 @@ class Renderer25D:
 
         # туманности — мягкие пятна (размазаны по ширине поля)
         neb = pg.Surface((sky_w, sky_h_nat), pg.SRCALPHA)
-        for xr, ny, nr, col in ((0.09, 62, 86, (92, 60, 176)),
-                                (0.46, 46, 66, (40, 110, 172)),
-                                (0.34, 100, 108, (140, 60, 150))):
+        for xr, ny, nr, col in theme["nebula"]:
             nx = int(round(xr * WIDTH * kk))
             for i in range(7):
                 rr = int(nr * (1.0 - i * 0.12) * kk)
                 pg.draw.circle(neb, (*col, 7 + i * 2), (nx, int(round(ny * kk))), max(1, rr))
         sky.blit(neb, (0, 0))
 
-        # планета с кольцом у горизонта справа
-        px, py, pr = int(round(0.79 * WIDTH * kk)), int(round(74 * kk)), int(round(33 * kk))
-        glow = pg.Surface((pr * 6, pr * 6), pg.SRCALPHA)
-        for i in range(5):
-            pg.draw.circle(glow, (90, 130, 230, 10), (pr * 3, pr * 3), max(1, int(round(pr * (2.6 - i * 0.35)))))
-        sky.blit(glow, (px - pr * 3, py - pr * 3))
-        pg.draw.circle(sky, (50, 74, 158), (px, py), pr)
-        pg.draw.circle(sky, (84, 114, 204), (px - int(round(6 * kk)), py - int(round(7 * kk))), max(1, pr - int(round(8 * kk))))
-        pg.draw.circle(sky, (132, 162, 240), (px - int(round(12 * kk)), py - int(round(14 * kk))), max(1, pr - int(round(21 * kk))))
-        pg.draw.ellipse(sky, (156, 176, 246), pg.Rect(px - pr - int(round(16 * kk)), py - int(round(9 * kk)), (pr + int(round(16 * kk))) * 2, max(1, int(round(18 * kk)))), max(1, int(round(2 * kk))))
+        # планета с кольцом у горизонта справа (только у базовой карты)
+        if theme.get("planet", True):
+            px, py, pr = int(round(0.79 * WIDTH * kk)), int(round(74 * kk)), int(round(33 * kk))
+            glow = pg.Surface((pr * 6, pr * 6), pg.SRCALPHA)
+            for i in range(5):
+                pg.draw.circle(glow, (90, 130, 230, 10), (pr * 3, pr * 3), max(1, int(round(pr * (2.6 - i * 0.35)))))
+            sky.blit(glow, (px - pr * 3, py - pr * 3))
+            pg.draw.circle(sky, (50, 74, 158), (px, py), pr)
+            pg.draw.circle(sky, (84, 114, 204), (px - int(round(6 * kk)), py - int(round(7 * kk))), max(1, pr - int(round(8 * kk))))
+            pg.draw.circle(sky, (132, 162, 240), (px - int(round(12 * kk)), py - int(round(14 * kk))), max(1, pr - int(round(21 * kk))))
+            pg.draw.ellipse(sky, (156, 176, 246), pg.Rect(px - pr - int(round(16 * kk)), py - int(round(9 * kk)), (pr + int(round(16 * kk))) * 2, max(1, int(round(18 * kk)))), max(1, int(round(2 * kk))))
+        if map_id != "default":
+            # небесные объекты карты в логических координатах поля
+            st = pg._ss_render
+            old = (st.scale, st.ox, st.oy)
+            st.scale, st.ox, st.oy = kk, 0.0, 0.0
+            try:
+                _map_sky25_decor(sky, map_id)
+            finally:
+                st.scale, st.ox, st.oy = old
         self.sky_cache = sky
 
         # мерцающие звёзды неба
@@ -3797,25 +5410,29 @@ class Renderer25D:
         # пол: градиент + блик горизонта + засветка у точки схода
         fh = HEIGHT - P3D_HORIZON_Y
         floor = pg.Surface((sky_w, max(1, int(round(fh * kk))))).convert()
-        ftop, fbot = (18, 16, 46), (5, 7, 20)
+        ftop, fbot = theme["floor"]
         for y in range(floor.get_height()):
+            if (y & 0xFF) == 0:
+                _pump_events()
             k = y / float(floor.get_height() - 1)
             pg.draw.line(floor, p3d_lerp_color(ftop, fbot, k ** 0.7), (0, y), (sky_w, y))
         halo = pg.Surface((sky_w, max(1, int(round(110 * kk)))), pg.SRCALPHA)
         for i in range(7):
             wdt = int(round((360 - i * 44) * kk))
-            pg.draw.ellipse(halo, (110, 150, 255, 9 + i * 3), (int(round(self.cx * kk)) - wdt // 2, int(round((-40 + i * 6) * kk)), wdt, max(1, int(round((86 - i * 4) * kk)))))
+            pg.draw.ellipse(halo, (*theme["halo"], 9 + i * 3), (int(round(self.cx * kk)) - wdt // 2, int(round((-40 + i * 6) * kk)), wdt, max(1, int(round((86 - i * 4) * kk)))))
         floor.blit(halo, (0, 0))
-        pg.draw.line(floor, (122, 162, 250), (0, 0), (sky_w, 0))
-        pg.draw.line(floor, (72, 102, 192), (0, max(1, int(round(1 * kk)))), (sky_w, max(1, int(round(1 * kk)))))
+        pg.draw.line(floor, theme["horizon"][0], (0, 0), (sky_w, 0))
+        pg.draw.line(floor, theme["horizon"][1], (0, max(1, int(round(1 * kk)))), (sky_w, max(1, int(round(1 * kk)))))
         self.floor_cache = floor
 
         # дымка на стыке горизонта и дальнего края сетки
         band_h = 128
         band = pg.Surface((sky_w, max(1, int(round(band_h * kk)))), pg.SRCALPHA)
         for y in range(band.get_height()):
+            if (y & 0xFF) == 0:
+                _pump_events()
             a = int(118 * (1.0 - y / float(band.get_height())) ** 1.6)
-            pg.draw.line(band, (24, 24, 62, a), (0, y), (sky_w, y))
+            pg.draw.line(band, (*theme["fog"], a), (0, y), (sky_w, y))
         self.fog_band = band
         # фоновые кэши уже в разрешении холста
         self.sky_disp = sky
@@ -3985,10 +5602,12 @@ class Renderer25D:
         # авроры-полосы над горизонтом + падающие звёзды — на слое фона со свечением
         bg = self.bg_fx
         bg.fill((0, 0, 0, 0))
+        theme = getattr(self, "map_theme", MAP25D_THEMES["default"])
+        aur = theme.get("aurora", ((86, 220, 190), (150, 130, 255)))
         for i in range(2):
             ph = self.aurora_ph + i * 2.1
             base_y = int(round((30 + 24 * i) * kk)) + int(math.sin(t * 0.55 + ph) * 6 * kk)
-            col_rgb = (86, 220, 190) if i == 0 else (150, 130, 255)
+            col_rgb = aur[i] if i < len(aur) else aur[0]
             for x in range(0, w.get_width(), 7):
                 a = int(((22 if i == 0 else 18) + 10 * math.sin(x * 0.016 + t * (0.85 + 0.3 * i) + ph)))
                 if a <= 0:
@@ -4008,6 +5627,7 @@ class Renderer25D:
         # перспективная сетка пола
         grid = self.grid_layer
         grid.fill((0, 0, 0, 0))
+        gc0, gc1 = theme.get("grid", ((66, 128, 222), (58, 106, 188)))
         off = self.scroll % P3D_FLOOR_STEP
         for k in range(0, 11):
             ylog = k * P3D_FLOOR_STEP + off
@@ -4015,13 +5635,13 @@ class Renderer25D:
                 continue
             _, sy, s = p3d_project(self.cx, ylog)
             a = int(26 + 82 * clamp(ylog / 760.0, 0.0, 1.0))
-            pg.draw.line(grid, (66, 128, 222, a), (int(self.cx - self.cx * s), int(sy)),
+            pg.draw.line(grid, (*gc0, a), (int(self.cx - self.cx * s), int(sy)),
                          (int(self.cx + self.cx * s), int(sy)), 1)
         for i in range(0, 8):
             xl = WIDTH * (i / 7.0)
             x1, y1, _ = p3d_project(xl, 0.0)
             x2, y2, _ = p3d_project(xl, HEIGHT)
-            pg.draw.line(grid, (58, 106, 188, 62), (int(x1), int(y1)), (int(x2), int(y2)), 1)
+            pg.draw.line(grid, (*gc1, 62), (int(x1), int(y1)), (int(x2), int(y2)), 1)
         w.blit(grid, (0, 0))
         w.blit(self.fog_disp, (0, int(round((P3D_HORIZON_Y - 6) * kk))))
 
@@ -4076,7 +5696,7 @@ class Renderer25D:
             x1, y1, s1 = p3d_project(dx, dyl)
             x2, y2, _ = p3d_project(dx, max(0.0, dyl - dsp * 0.05))
             a = int(30 + 120 * clamp(dyl / 760.0, 0.0, 1.0))
-            pg.draw.line(fx, (130, 200, 255, a), (int(x1), int(y1)), (int(x2), int(y2)), max(1, int(2 * s1)))
+            pg.draw.line(fx, (*theme.get("dust", (130, 200, 255)), a), (int(x1), int(y1)), (int(x2), int(y2)), max(1, int(2 * s1)))
 
         # собираем объекты и рисуем от дальних к ближним (по логическому y)
         items = []
@@ -4317,7 +5937,7 @@ class Renderer25D:
         old = (st.scale, st.ox, st.oy)
         st.scale, st.ox, st.oy = self.k, 0.0, 0.0
         try:
-            draw_player_ship(base, self.player_cx, self.player_cy, self.t, p.shield > 0, pal)
+            draw_player_ship(base, self.player_cx, self.player_cy, self.t, p.shield > 0, pal, p.weapon_key())
         finally:
             st.scale, st.ox, st.oy = old
         f = max(0.25, min(1.1, s))
@@ -4331,26 +5951,42 @@ class Renderer25D:
 # Игра
 # ---------------------------------------------------------------------------
 class Game:
-    MAX_ABILITY_CD = {"bomb": 30.0, "stasis": 40.0}
+    MAX_ABILITY_CD = {k: v["cd"] for k, v in ABILITIES.items()}
     STASIS_TIME = 4.0
 
     def __init__(self):
         pg.mixer.pre_init(44100, -16, 2, 512)
         pg.init()
-        pg.display.set_caption("Звёздный патруль")
-        self.window = pg.display.set_mode(WIN_DEFAULT, pg.RESIZABLE)
         self.clock = pg.time.Clock()
-        self.set_icon()
 
-        self.sfx = Sfx()
-        self.starfield = Starfield()
+        # сохранение читаем до создания окна: от настроек зависит режим окна
         self.save = load_save()
         self.profiles = self.save["profiles"]
         self.save_index = self.save["active"]
         self.profile = self.profiles[self.save_index]
         self.settings = self.save["settings"]
+
+        # окно создаём один раз и сразу в нужном режиме (без двойного set_mode)
+        self.fullscreen = bool(self.settings.get("fullscreen", True))
+        self.window = None
+        if self.fullscreen:
+            try:
+                self.window = pg.display.set_mode(desktop_size(), pg.NOFRAME)
+                place_window_fullscreen()
+            except pg.error:
+                self.fullscreen = False
+        if self.window is None:
+            self.window = pg.display.set_mode(WIN_DEFAULT, pg.RESIZABLE)
+        pg.display.set_caption("Апогей Вселенной")
+        # сразу показываем тёмный кадр «загрузка»: окно не белое и отвечает на события,
+        # пока синтезируются звуки и готовятся кэши
+        self._show_boot_frame()
+        self.set_icon()
+
+        self.sfx = Sfx()
         self.sfx.volume = self.settings.get("volume", 1.0)
         self.highscore = self.profile.get("highscore", 0)
+        self.starfield = Starfield()
 
         # окно, широкое поле и нативный рендер
         self.W = WIDTH
@@ -4362,13 +5998,9 @@ class Game:
         self.mouse_pos = (0, 0)
         self.pad = GamepadInput()   # геймпад (если подключён) — опрос каждый кадр
         self._ov_cache = {}
-        self.fullscreen = bool(self.settings.get("fullscreen", True))
-        if self.fullscreen:
-            try:
-                self.window = pg.display.set_mode(desktop_size(), pg.NOFRAME)
-                place_window_fullscreen()
-            except pg.error:
-                self.fullscreen = False
+        self._p3d_dirty = False
+        self._resize_pending = False
+        self._resize_wait = 0.0
         self.player = None
         self.enemies = []
         self.beacons = []
@@ -4381,6 +6013,9 @@ class Game:
         self.muzzle_fx = []
         self.portal_fx = []
         self.portal_lock = 0.0
+        # копии корабля от способностей («Иллюзии», «Игры разума») и кресты «Ремкомплекта»
+        self.decoys = []
+        self.fx_crosses = []
         # эффекты способностей и боссов, паралич, уведомления
         self.fx_rings = []          # кольца эффектов: [x, y, r0, r1, t, dur, color, width]
         self.fx_flash_t = 0.0
@@ -4432,6 +6067,14 @@ class Game:
         self.last_run_coins = 0
         self.shop_index = 0
         self.shop_scroll = 0
+        self.shop_cat = SHOP_TAB_ORDER[0]
+        self.shop_cat_memory = {}
+        self.shop_hover = -1             # индекс карточки под мышью (для окна-превью)
+        self.shop_tab_rects = []         # [(cat, rect)] — кликабельные вкладки разделов
+        self.shop_time = 0.0             # анимация моделей в магазине
+        self.shop_preview_rect = None    # прямоугольник окна-превью (чтобы не терять наведение)
+        self.shop_model_cache = {}       # кэш крупных моделей кораблей для превью
+        self._shop_tabs_geom = None      # раскладка вкладок по строкам (кэш на кадр)
         self.shop_msg = ""
         self.shop_msg_col = WHITE
         self.shop_msg_t = 0.0
@@ -4439,12 +6082,32 @@ class Game:
 
         # экран персонажа (оружие, скины)
         self.char_index = 0
-        self.char_slot = 0          # выбранный слот для установки (0/1)
+        self.char_slot = 0          # выбранный слот оружия для установки (0/1)
+        self.char_ab_slot = 0       # выбранный слот активной способности (0/1)
+        self.char_slot_kind = "weapon"  # какой слот выбран: "weapon" | "ability"
+        self.char_ab_index = 0      # выделенная способность в нижнем списке навыков
         self.char_rects = []
         self.char_slot_rects = []
+        self.char_cells = []        # ячейки вокруг модели: [(kind, key, title, status), ...]
+        self.char_cell_rects = []
+        self.char_cell_hover = -1
+        self.char_weapon_pills = []
+        self.char_ab_pill_rects = []
+        self.char_skin_pills = []
+        self.char_pill_rects = []
+        self.char_skin_rects = []
         self.char_msg = ""
         self.char_msg_col = WHITE
         self.char_msg_t = 0.0
+        self.char_yaw = 0.0         # угол наклона модели (рад) — дрифт к мышке
+        self.char_pitch = 0.0       # вертикальный наклон
+        self.char_bob = 0.0         # покачивание модели (с)
+        self.char_ship_hover = False
+        self.char_ship_pos = (0.0, 0.0)  # смещение модели от центра
+        self.char_ship_surf = None  # кэш поверхности с кораблём
+        self.char_cells = []
+        self.char_ship_rect = None
+        self._shade_cache = {}
 
         # меню
         self.menu_index = 0
@@ -4481,12 +6144,26 @@ class Game:
         self.set_msg_col = WHITE
         self.set_msg_t = 0.0
         self.init_decor()
-        self.p3d = Renderer25D(self)
+        self.p3d = None   # 2.5D-рендер собирается лениво при первом обращении в виде 2.5D
 
     # ------------------------------------------------------- окно и поле
+    def _show_boot_frame(self):
+        """Стартовый тёмный кадр с надписью «загрузка»: окно не белое и отвечает на события."""
+        try:
+            self.window.fill(BG)
+            ww, wh = self.window.get_size()
+            f = get_font(max(16, int(round(22 * max(1.0, wh / 760.0)))))
+            img = f.render("Апогей Вселенной · загрузка…", True, (170, 195, 230))
+            self.window.blit(img, img.get_rect(center=(ww // 2, wh // 2)))
+            pg.display.flip()
+        except Exception:
+            pass
+        _pump_events()
+
     def apply_window(self, rebuild_p3d=True):
         """Пересчёт широкого поля под размер окна: ширина W, масштаб рендера k, холсты."""
         global WIDTH
+        _map_bg_cache.clear()
         ww, wh = self.window.get_size()
         ww, wh = max(320, ww), max(240, wh)
         WIDTH = int(clamp(round(HEIGHT * ww / float(wh)), MIN_FIELD_W, MAX_FIELD_W))
@@ -4512,7 +6189,17 @@ class Game:
             e.base_x = clamp(e.base_x, e.r + 8, WIDTH - e.r - 8)
         self.layout_interactives()
         if rebuild_p3d:
+            # сам 2.5D-рендер пересоберём лениво (при отрисовке 2.5D) — не блокируем кадр
+            self._p3d_dirty = True
+
+    def _sync_p3d(self):
+        """Ленивая сборка/пересборка 2.5D-рендера — только когда он реально нужен."""
+        if (self.p3d is None or getattr(self, "_p3d_dirty", False)
+                or getattr(self.p3d, "map_id", None) != self.active_map()):
+            self._p3d_dirty = False
+            _pump_events()
             self.p3d = Renderer25D(self)
+        return self.p3d
 
     def toggle_fullscreen(self):
         self.fullscreen = not self.fullscreen
@@ -4542,6 +6229,8 @@ class Game:
 
     def menu_column(self):
         """Состояния, у которых интерфейс рисуется в центрированной колонке 540."""
+        if self.state == "character":
+            return False
         return self.state in MENU_SCREENS or self.state in ("shop", "paused", "levelup", "gameover")
 
     def window_to_logical(self, pos):
@@ -4849,6 +6538,11 @@ class Game:
             return "25d"
         return "2d"
 
+    def active_map(self):
+        """Активная карта боя из профиля (всегда валидный ключ из MAPS)."""
+        mid = (self.profile or {}).get("map", "default")
+        return mid if mid in MAPS else "default"
+
     def set_title_msg(self, text, color=WHITE, dur=2.0):
         self.title_msg, self.title_msg_col, self.title_msg_t = text, color, dur
 
@@ -5041,7 +6735,10 @@ class Game:
             if ev.type == pg.QUIT:
                 self.running = False
             elif ev.type == pg.VIDEORESIZE and not self.fullscreen:
-                self.apply_window()
+                # не пересобираем холсты на каждое событие перетаскивания окна:
+                # запоминаем и применяем один раз, когда ресайз утихнет (см. update)
+                self._resize_pending = True
+                self._resize_wait = 0.15
             elif ev.type == pg.MOUSEMOTION:
                 pos = self.window_to_logical(ev.pos)
                 self.mouse_pos = pos
@@ -5065,7 +6762,7 @@ class Game:
             return
         dy = int(getattr(ev, "y", 0))
         if dy:
-            self.shop_scroll_by(-dy * self.SHOP_ROW_H * 3)
+            self.shop_scroll_by(-dy * 64)
 
     # ------------------------------------------------------------- геймпад
     def poll_gamepad(self):
@@ -5105,9 +6802,9 @@ class Game:
         if st == "playing":
             acts = self.pad_actions_from_raw(pr)
             if "bomb" in acts:
-                self.use_bomb()
+                self.use_slot_ability(0)
             if "stasis" in acts:
-                self.use_stasis()
+                self.use_slot_ability(1)
             if "swap" in acts:
                 self.swap_weapon()
             if pr & {"start", "back"}:
@@ -5130,9 +6827,9 @@ class Game:
             if "b" in pr:
                 self._pad_key(pg.K_ESCAPE)
             if "lb" in pr:
-                self.shop_scroll_by(-self.SHOP_ROW_H * 3)
+                self.shop_cycle_cat(-1)
             if "rb" in pr:
-                self.shop_scroll_by(self.SHOP_ROW_H * 3)
+                self.shop_cycle_cat(1)
             return
         if st == "levelup":
             if "a" in pr:
@@ -5148,11 +6845,29 @@ class Game:
     def on_mouse_move(self, pos):
         st = self.state
         if st == "character":
-            for i, r in enumerate(self.char_rects):
-                if r.collidepoint(pos):
+            mx, my = pos
+            hover_ship = bool(self.char_ship_rect and self.char_ship_rect.collidepoint(mx, my))
+            if hover_ship != self.char_ship_hover:
+                self.char_ship_hover = hover_ship
+            cell_i = -1
+            for i, r in enumerate(self.char_cell_rects):
+                if r.collidepoint(mx, my):
+                    cell_i = i
+                    break
+            if cell_i != self.char_cell_hover:
+                self.char_cell_hover = cell_i
+                self.notify_hover(("char_cell", cell_i) if cell_i >= 0 else None)
+            for i, r in enumerate(self.char_pill_rects):
+                if r.collidepoint(mx, my):
                     if i != self.char_index:
                         self.char_index = i
-                        self.notify_hover(("char", i))
+                        self.notify_hover(("char_pill", i))
+                    break
+            for i, r in enumerate(self.char_ab_pill_rects):
+                if r.collidepoint(mx, my):
+                    if i != self.char_ab_index:
+                        self.char_ab_index = i
+                        self.notify_hover(("char_ab_pill", i))
                     break
             return
         if st == "levelup":
@@ -5161,12 +6876,19 @@ class Game:
                     self.selection = i
                     break
         elif st == "shop":
+            if self.shop_preview_rect and self.shop_preview_rect.collidepoint(pos):
+                return
+            hovered = -1
             for i, r in self.shop_rects:
                 if r.collidepoint(pos):
-                    if i != self.shop_index:
-                        self.shop_index = i
-                        self.notify_hover(("shop", i))
+                    hovered = i
                     break
+            if hovered != self.shop_hover:
+                self.shop_hover = hovered
+                if hovered >= 0:
+                    self.notify_hover(("shop", hovered))
+            if hovered >= 0 and hovered != self.shop_index:
+                self.shop_index = hovered
         elif st == "title":
             for i, r in enumerate(self.menu_rects):
                 if r.collidepoint(pos):
@@ -5215,19 +6937,47 @@ class Game:
             if self.back_rect and self.back_rect.collidepoint(pos):
                 self.go_title()
                 return
-            for i, r in enumerate(self.char_slot_rects):
+            for i, r in enumerate(self.char_cell_rects):
                 if r.collidepoint(pos):
-                    self.char_slot = i
-                    self.sfx.play("hover", 0.8)
+                    cell = self.char_cells[i] if i < len(self.char_cells) else None
+                    if cell:
+                        if cell["kind"] == "weapon":
+                            self.char_slot = cell["slot"]
+                            self.char_slot_kind = "weapon"
+                            self.char_msg, self.char_msg_col = (
+                                f"Слот оружия {cell['slot'] + 1} выбран — выберите пушку внизу", CYAN)
+                            self.sfx.play("hover", 0.8)
+                        elif cell["kind"] == "ability_slot":
+                            self.char_ab_slot = cell["slot"]
+                            self.char_slot_kind = "ability"
+                            self.char_msg, self.char_msg_col = (
+                                f"Слот способности {cell['slot'] + 1} выбран — выберите навык внизу", CYAN)
+                            self.sfx.play("hover", 0.8)
+                        elif cell["kind"] == "module":
+                            self.char_msg, self.char_msg_col = "Модули — придумаем позже", DIM
+                            self.sfx.play("hover", 0.6)
+                        else:
+                            self.char_msg, self.char_msg_col = cell["title"], cell["color"]
+                            self.sfx.play("power", 0.6)
+                        self.char_msg_t = 1.5
+                        self.char_cell_hover = i
+                        self.notify_hover(("char_cell", i))
                     return
-            for i, r in enumerate(self.char_rects):
+            for i, r in enumerate(self.char_pill_rects):
                 if r.collidepoint(pos):
-                    if i == self.char_index:
-                        self.char_activate(i)
-                    else:
-                        self.char_index = i
-                        self.notify_hover(("char", i))
-                    break
+                    self.char_index = i
+                    self.char_activate(i)
+                    return
+            for i, r in enumerate(self.char_ab_pill_rects):
+                if r.collidepoint(pos):
+                    self.char_ab_index = i
+                    if 0 <= i < len(ABILITY_ORDER):
+                        self.char_install_ability(ABILITY_ORDER[i])
+                    return
+            for i, r in enumerate(self.char_skin_rects):
+                if r.collidepoint(pos):
+                    self.char_activate(len(self.char_weapon_pills) + i)
+                    return
             return
         if st == "levelup":
             for i, r in enumerate(self.card_rects):
@@ -5238,6 +6988,12 @@ class Game:
             if self.back_rect and self.back_rect.collidepoint(pos):
                 self.go_title()
                 return
+            for cat, r in self.shop_tab_rects:
+                if r.collidepoint(pos):
+                    if cat != self.shop_cat:
+                        self.shop_set_cat(cat)
+                        self.sfx.play("hover", 0.8)
+                    return
             for i, r in self.shop_rects:
                 if r.collidepoint(pos):
                     self.shop_index = i
@@ -5367,9 +7123,9 @@ class Game:
             if k in (pg.K_ESCAPE, pg.K_p):
                 self.state = "paused"
             elif k in self.bind_keys("bomb"):
-                self.use_bomb()
+                self.use_slot_ability(0)
             elif k in self.bind_keys("stasis"):
-                self.use_stasis()
+                self.use_slot_ability(1)
             elif k in self.bind_keys("swap"):
                 self.swap_weapon()
         elif st == "paused":
@@ -5393,13 +7149,26 @@ class Game:
             elif k in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_SPACE):
                 self.choose_upgrade(self.selection)
         elif st == "shop":
-            n = len(SHOP)
+            items = self._shop_cat_indices(self.shop_cat)
+            n = len(items)
+            pos = items.index(self.shop_index) if self.shop_index in items else 0
+            cols = self._shop_metrics()[1]
             if k == pg.K_ESCAPE:
                 self.go_title()
+            elif k in (pg.K_TAB, pg.K_e, pg.K_PAGEDOWN):
+                self.shop_cycle_cat(1)
+            elif k in (pg.K_q, pg.K_PAGEUP):
+                self.shop_cycle_cat(-1)
+            elif k in (pg.K_LEFT, pg.K_a) and n:
+                self.shop_select(items[(pos - 1) % n])
+            elif k in (pg.K_RIGHT, pg.K_d) and n:
+                self.shop_select(items[(pos + 1) % n])
             elif k in (pg.K_UP, pg.K_w) and n:
-                self.shop_index = (self.shop_index - 1) % n
+                if pos - cols >= 0:
+                    self.shop_select(items[pos - cols])
             elif k in (pg.K_DOWN, pg.K_s) and n:
-                self.shop_index = (self.shop_index + 1) % n
+                if pos + cols < n:
+                    self.shop_select(items[pos + cols])
             elif k in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_SPACE):
                 self.buy_shop_item(self.shop_index)
         elif st == "gameover":
@@ -5514,10 +7283,14 @@ class Game:
         self.muzzle_fx = []
         self.portal_fx = []
         self.portal_lock = 0.0
+        self.decoys = []
+        self.fx_crosses = []
         self.ast_spawn_t = 1.2
         self.cell_spawn_t = 4.0
         self.layout_interactives()
         self.apply_profile_bonuses()
+        if getattr(self.p3d, "map_id", None) != self.active_map():
+            self._p3d_dirty = True   # соберём (пересоберём) при первом кадре 2.5D
         self.state = "playing"
         self.start_wave()
 
@@ -5533,8 +7306,10 @@ class Game:
         hp_lvls = int(p.bonus.get("health", 0))
         p.max_hp += hp_lvls * HP_PER_HEALTH_SHOP
         p.hp = p.max_hp
-        p.has_bomb = bool(p.bonus.get("act_bomb"))
-        p.has_stasis = bool(p.bonus.get("act_stasis"))
+        # активные способности: ровно два слота из профиля (клавиши E и F)
+        p.ab_slots = profile_ability_slots(prof)[:ABILITY_SLOTS]
+        for kind in ABILITY_ORDER:
+            setattr(p, "has_" + kind, kind in p.ab_slots)
         # оружие: два слота из профиля (валидируем; первый слот должен быть заполнен)
         wslots = prof.get("weapon_slots") or [W_START, None]
         slots = []
@@ -5890,23 +7665,30 @@ class Game:
         extra = (1 if p.upg.get("double", 0) > 0 else 0) + (1 if p.double_t > 0 else 0)
         barrels = 1 + extra
         if barrels == 1:
-            offs = [0.0]
+            # одиночный ствол: залпы поочерёдно с левого и правого крепления
+            side = -1.0 if p.gun_side == 0 else 1.0
+            p.gun_side = 1 - p.gun_side
+            offs = [side * SHIP_GUN_DX]
         elif barrels == 2:
-            offs = [-7.0, 7.0]
+            offs = [-float(SHIP_GUN_DX), float(SHIP_GUN_DX)]
         else:
-            offs = [-12.0, 0.0, 12.0]
+            offs = [-float(SHIP_GUN_DX), 0.0, float(SHIP_GUN_DX)]
         speed = float(spec.get("speed", 780.0))
         dmg = p.damage * float(spec.get("dmg", 1.0))
         crit_chance = 0.2 if p.upg["crit"] > 0 else 0.0
         base_col = WEAPON_SHOT_COLORS.get(key, WEAPON_COLORS.get(spec.get("rarity", "common"), CYAN))
+        mz_y = p.y + SHIP_MUZZLE_Y
         for dx in offs:
+            # стволы сводятся к оси прицела: выстрел идёт из дула подвески
+            conv = math.atan2(dx, FIRE_CONVERGE_D)
             for ang in angles:
+                a = ang - conv
                 d, col = dmg, base_col
                 if crit_chance and random.random() < crit_chance:
                     d *= 2.0
                     col = YELLOW
                 self.p_bullets.append(
-                    Bullet(p.x + dx, p.y - 22, math.cos(ang) * speed, math.sin(ang) * speed,
+                    Bullet(p.x + dx, mz_y, math.cos(a) * speed, math.sin(a) * speed,
                            r=spec.get("r", 4), dmg=d, friendly=True, color=col,
                            pierce=int(spec.get("pierce", 0)), explode=float(spec.get("explode", 0.0)),
                            homing=float(spec.get("homing", 0.0)), chain=int(spec.get("chain", 0)),
@@ -5917,11 +7699,12 @@ class Game:
         p.set_slot_ammo(si, ammo)
         if ammo <= 0 and p.start_reload(si):
             self.sfx.play("reload", 0.5)
-        # анимация атаки: отдача, вспышка и искры у носа
+        # анимация атаки: отдача, вспышка и искры у дул подвешенных пушек
         p.recoil = min(10.0, max(p.recoil, float(spec.get("kick", 4.0))))
         for dx in offs:
-            self.muzzle_fx.append({"x": p.x + dx, "y": p.y - 26.0, "key": key, "t": 0.10, "dur": 0.10})
-        self.spawn_muzzle_particles(key, p.x, p.y - 24.0, base_col)
+            mx = p.x + dx
+            self.muzzle_fx.append({"x": mx, "y": mz_y, "key": key, "t": 0.10, "dur": 0.10})
+            self.spawn_muzzle_particles(key, mx, mz_y - 2.0, base_col)
         self.sfx.play(WEAPON_SOUNDS.get(key, "shoot"), 0.5)
         return True
 
@@ -5963,10 +7746,28 @@ class Game:
         # паралич от луча стазиса: корабль не получает управление
         p.update(dt, _NO_KEYS if self.paralysis_t > 0.0 else keys, self.settings.get("binds"))
         # таймеры активных способностей
-        p.bomb_cd = max(0.0, p.bomb_cd - dt)
-        p.stasis_cd = max(0.0, p.stasis_cd - dt)
-        if p.stasis_t > 0:
-            p.stasis_t = max(0.0, p.stasis_t - dt)
+        for fld in ("bomb_cd", "stasis_cd", "shell_cd", "reservoir_cd", "repair_cd",
+                    "illusions_cd", "mind_cd"):
+            v = getattr(p, fld)
+            if v > 0.0:
+                setattr(p, fld, max(0.0, v - dt))
+        for fld in ("stasis_t", "shell_t", "reservoir_t", "illusions_t", "mind_t"):
+            v = getattr(p, fld)
+            if v > 0.0:
+                setattr(p, fld, max(0.0, v - dt))
+        # «Резервуар»: бесконечные патроны и нет перезарядки
+        if p.reservoir_t > 0.0 and p.alive:
+            for i, wk in enumerate(p.weapon_slots):
+                if wk in WEAPONS:
+                    p.set_slot_ammo(i, p.weapon_mag_size(wk))
+                    if i < len(p.weapon_reload):
+                        p.weapon_reload[i] = 0.0
+            p.reload_finished = None
+        # кресты-искры «Ремкомплекта» гаснут
+        for cr in self.fx_crosses[:]:
+            cr[2] -= dt
+            if cr[2] <= 0.0:
+                self.fx_crosses.remove(cr)
         if p.reload_finished is not None:
             self.sfx.play("reload_ready", 0.7)
             p.reload_finished = None
@@ -6001,6 +7802,8 @@ class Game:
                 c.update(dt)
 
         self.update_blackholes(dt)
+        self.update_decoys(dt)
+        self.update_shell(dt)
         self.collisions()
         self.update_particles(dt)
 
@@ -6310,6 +8113,30 @@ class Game:
                     else:
                         b.dead = True
                     break
+
+        # вражеские пули и корпус врагов бьют копии корабля (иллюзии и «Игры разума»)
+        if self.decoys:
+            for b in self.e_bullets:
+                if b.dead:
+                    continue
+                for d in self.decoys:
+                    if d["t"] <= 0.0:
+                        continue
+                    rr = 14.0 + b.r
+                    if (b.x - d["x"]) ** 2 + (b.y - d["y"]) ** 2 <= rr * rr:
+                        b.dead = True
+                        self.hit_decoy(d, b.dmg)
+                        break
+            for d in self.decoys:
+                if d["t"] <= 0.0:
+                    continue
+                for e in self.enemies:
+                    if e.dead:
+                        continue
+                    rr = e.r * 0.8 + 13.0
+                    if (e.x - d["x"]) ** 2 + (e.y - d["y"]) ** 2 <= rr * rr:
+                        self.hit_decoy(d, e.dmg)
+                        break
 
         if not p.alive:
             return
@@ -6664,6 +8491,11 @@ class Game:
         self.state = "shop"
         self.shop_index = 0
         self.shop_scroll = 0
+        self.shop_cat = SHOP_TAB_ORDER[0]
+        self.shop_cat_memory = {}
+        self.shop_hover = -1
+        self.shop_tab_rects = []
+        self.shop_preview_rect = None
         self.shop_msg = ""
         self.shop_msg_t = 0.0
         self.shop_rects = []
@@ -6673,10 +8505,28 @@ class Game:
         self.state = "character"
         self.char_index = 0
         self.char_slot = 0
+        self.char_ab_slot = 0
+        self.char_slot_kind = "weapon"
+        self.char_ab_index = 0
         self.char_rects = []
         self.char_slot_rects = []
+        self.char_cell_rects = []
+        self.char_cell_hover = -1
+        self.char_weapon_pills = []
+        self.char_skin_pills = []
+        self.char_pill_rects = []
+        self.char_ab_pill_rects = []
+        self.char_skin_rects = []
         self.char_msg = ""
         self.char_msg_t = 0.0
+        self.char_yaw = 0.0
+        self.char_pitch = 0.0
+        self.char_bob = 0.0
+        self.char_ship_hover = False
+        self.char_ship_pos = (0.0, 0.0)
+        self.char_cells = []
+        self.char_ship_rect = None
+        self._shade_cache = {}
         self.back_rect = None
         self.notify_hover(None)
 
@@ -6685,10 +8535,42 @@ class Game:
         prof = self.profile or {}
         owned = prof.get("weapons") or {}
         out = [("weapon", wk) for wk in WEAPON_KEYS if owned.get(wk) or wk == W_START]
-        skins = ["default"] + [sk for sk in ("red", "emerald", "gold")
-                               if (prof.get("shop") or {}).get("skin_" + sk, 0) > 0]
-        out += [("skin", sk) for sk in skins]
+        out += [("skin", sk) for sk in profile_skin_list(prof)]
         return out
+
+    def char_install_ability(self, kind):
+        """Поставить способность в выбранный слот способностей (E — слот 1, F — слот 2)."""
+        prof = self.profile or {}
+        ab = ABILITIES.get(kind)
+        if ab is None:
+            return
+        shop = prof.get("shop") or {}
+        if shop.get(ab["shop"], 0) <= 0:
+            self.char_msg, self.char_msg_col = "Способность не куплена — загляните в магазин", DIM
+            self.sfx.play("hit", 0.6)
+            self.char_msg_t = 1.5
+            return
+        slots = profile_ability_slots(prof)
+        s = 1 if self.char_ab_slot else 0
+        other = 1 - s
+        if slots[s] == kind:
+            self.char_msg, self.char_msg_col = (
+                f"{ab['name']}: уже в слоте {s + 1} ({ABILITY_KEY_LABELS[s]})", DIM)
+            self.sfx.play("hit", 0.5)
+            self.char_msg_t = 1.6
+            return
+        if slots[other] == kind:
+            slots[other], slots[s] = slots[s], kind
+            msg, col = "Слоты способностей поменяны местами", GREEN
+        else:
+            slots[s] = kind
+            msg, col = f"Слот {s + 1} ({ABILITY_KEY_LABELS[s]}): {ab['name']}", ab["col"]
+        prof["ability_slots"] = slots
+        prof["ability_manual"] = True
+        save_profile(prof)
+        self.sfx.play("select", 0.8)
+        self.char_msg, self.char_msg_col = msg, col
+        self.char_msg_t = 1.6
 
     def char_activate(self, idx=None):
         items = self.char_items()
@@ -6736,21 +8618,51 @@ class Game:
 
     def on_key_character(self, ev):
         k = ev.key
-        items = self.char_items()
-        n = len(items)
         if k in (pg.K_ESCAPE, pg.K_BACKSPACE):
             self.go_title()
-        elif k in (pg.K_UP, pg.K_w) and n:
-            self.char_index = (self.char_index - 1) % n
-            self.notify_hover(("char", self.char_index))
-        elif k in (pg.K_DOWN, pg.K_s) and n:
-            self.char_index = (self.char_index + 1) % n
-            self.notify_hover(("char", self.char_index))
-        elif k in (pg.K_LEFT, pg.K_a, pg.K_RIGHT, pg.K_d):
-            self.char_slot = 1 - self.char_slot
+        elif k in (pg.K_LEFT, pg.K_a):
+            if self.char_slot_kind == "ability":
+                self.char_ab_slot = max(0, self.char_ab_slot - 1)
+            else:
+                self.char_slot = max(0, self.char_slot - 1)
             self.sfx.play("hover", 0.8)
+        elif k in (pg.K_RIGHT, pg.K_d):
+            if self.char_slot_kind == "ability":
+                self.char_ab_slot = min(ABILITY_SLOTS - 1, self.char_ab_slot + 1)
+            else:
+                self.char_slot = min(WEAPON_SLOTS - 1, self.char_slot + 1)
+            self.sfx.play("hover", 0.8)
+        elif k == pg.K_TAB:
+            # переключить нижний список: оружие ↔ все навыки
+            self.char_slot_kind = "ability" if self.char_slot_kind == "weapon" else "weapon"
+            self.sfx.play("hover", 0.8)
+        elif k in (pg.K_1, pg.K_KP1, pg.K_2, pg.K_KP2, pg.K_3, pg.K_KP3, pg.K_4, pg.K_KP4,
+                   pg.K_5, pg.K_KP5, pg.K_6, pg.K_KP6, pg.K_7, pg.K_KP7):
+            num = {pg.K_1: 0, pg.K_KP1: 0, pg.K_2: 1, pg.K_KP2: 1, pg.K_3: 2, pg.K_KP3: 2,
+                   pg.K_4: 3, pg.K_KP4: 3, pg.K_5: 4, pg.K_KP5: 4, pg.K_6: 5, pg.K_KP6: 5,
+                   pg.K_7: 6, pg.K_KP7: 6}[k]
+            if 0 <= num < len(ABILITY_ORDER):
+                self.char_ab_index = num
+                self.char_install_ability(ABILITY_ORDER[num])
+        elif k in (pg.K_UP, pg.K_w):
+            if self.char_slot_kind == "ability":
+                self.char_ab_index = (self.char_ab_index - 1) % max(1, len(ABILITY_ORDER))
+            else:
+                self.char_index = (self.char_index - 1) % max(1, len(self.char_weapon_pills))
+            self.sfx.play("hover", 0.6)
+        elif k in (pg.K_DOWN, pg.K_s):
+            if self.char_slot_kind == "ability":
+                self.char_ab_index = (self.char_ab_index + 1) % max(1, len(ABILITY_ORDER))
+            else:
+                self.char_index = (self.char_index + 1) % max(1, len(self.char_weapon_pills))
+            self.sfx.play("hover", 0.6)
         elif k in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_SPACE):
-            self.char_activate(self.char_index)
+            if self.char_slot_kind == "ability":
+                if 0 <= self.char_ab_index < len(ABILITY_ORDER):
+                    self.char_install_ability(ABILITY_ORDER[self.char_ab_index])
+            # pill index == items index: оружие идёт первым в char_items()
+            elif 0 <= self.char_index < len(self.char_weapon_pills):
+                self.char_activate(self.char_index)
 
     def buy_shop_item(self, idx):
         if not (0 <= idx < len(SHOP)):
@@ -6806,6 +8718,16 @@ class Game:
                 save_profile(prof)
                 self.sfx.play("power", 0.7)
                 self.shop_msg_t = 1.6
+            elif item.get("map"):
+                if prof.get("map") == item["map"]:
+                    prof["map"] = "default"
+                    self.shop_msg, self.shop_msg_col = "Карта снята", DIM
+                else:
+                    prof["map"] = item["map"]
+                    self.shop_msg, self.shop_msg_col = f"Карта: {MAPS[item['map']]['name']}", GREEN
+                save_profile(prof)
+                self.sfx.play("power", 0.7)
+                self.shop_msg_t = 1.6
             elif item.get("view"):
                 # купленный «Панорамный визор» переключает вид боя 2D ↔ 2.5D
                 if self.toggle_view():
@@ -6820,19 +8742,59 @@ class Game:
             self.sfx.play("hit", 0.7)
             return
         prof["coins"] -= price
+        ab_kind = next((k for k, ab in ABILITIES.items() if ab["shop"] == item["key"]), None)
+        ab_slots = profile_ability_slots(prof) if ab_kind else None
         prof["shop"][item["key"]] = lvl + 1
         if item.get("skin"):
             prof["skin"] = item["skin"]
+        if item.get("map"):
+            prof["map"] = item["map"]
         bought = f"Куплено: {item['name']}"
         if item.get("view"):
             prof["view"] = "25d"
             bought += " · вид 2.5D включён"
+        if item.get("map"):
+            bought += " · карта включена"
+        if ab_kind:
+            # купленная способность сразу встаёт в свободный слот (E или F)
+            prof["ability_slots"] = ab_slots
+            if ab_kind not in ab_slots:
+                if ab_slots[0] is None:
+                    ab_slots[0] = ab_kind
+                    bought += " · способность 1 (E)"
+                elif ab_slots[1] is None:
+                    ab_slots[1] = ab_kind
+                    bought += " · способность 2 (F)"
+                else:
+                    bought += " · выберите слот в меню «Персонаж»"
         save_profile(prof)
         self.shop_msg, self.shop_msg_col = bought, GREEN
         self.shop_msg_t = 1.6
         self.sfx.play("power", 0.8)
 
     # ------------------------------------------------------- активные способности
+    def use_slot_ability(self, slot):
+        """Активировать способность из слота 0/1 (клавиши E/F, геймпад B/X)."""
+        p = self.player
+        if p is None:
+            return
+        kind = None
+        slots = getattr(p, "ab_slots", None) or []
+        if 0 <= slot < len(slots) and slots[slot] in ABILITIES:
+            kind = slots[slot]
+        if kind is None:
+            # совместимость: способность выдана напрямую, без слота (тесты/отладка)
+            legacy = ("bomb", "stasis")[slot] if slot in (0, 1) else None
+            if legacy and getattr(p, "has_" + legacy, False):
+                kind = legacy
+        if kind is None:
+            if self.state == "playing":
+                self.add_player_float("СЛОТ СПОСОБНОСТИ ПУСТ", (150, 160, 185), size=14, life=0.8)
+            return
+        fn = getattr(self, "use_" + kind, None)
+        if fn is not None:
+            fn()
+
     def use_bomb(self):
         p = self.player
         if not p.alive or not p.has_bomb or p.bomb_cd > 0 or self.state != "playing" or self.paralysis_t > 0.0:
@@ -6875,7 +8837,278 @@ class Game:
         self.fx_flash_dur = 0.42
         self.fx_flash_t = self.fx_flash_dur
 
+    def use_shell(self):
+        """«Панцирь»: купол вокруг корабля отталкивает врагов и гасит их снаряды."""
+        p = self.player
+        if not p.alive or not p.has_shell or p.shell_cd > 0 or self.state != "playing" or self.paralysis_t > 0.0:
+            return
+        p.shell_cd = self.MAX_ABILITY_CD["shell"]
+        p.shell_t = SHELL_TIME
+        self.sfx.play("shield_ready", 0.9)
+        self.add_player_float("ПАНЦИРЬ!", (120, 255, 190), size=22, life=1.2)
+        self.fx_rings.append([p.x, p.y, 18.0, SHELL_DIST + 10.0, 0.45, 0.45, (120, 255, 190), 5])
+        self.fx_rings.append([p.x, p.y, 10.0, 70.0, 0.3, 0.3, (225, 255, 242), 3])
+        spawn_explosion(self.particles, p.x, p.y, (140, 255, 205), count=26, speed=320.0, life=0.55, size=2.6)
+        self.fx_flash_col = (150, 255, 205)
+        self.fx_flash_dur = 0.26
+        self.fx_flash_t = self.fx_flash_dur
+        self.update_shell(0.0)
+
+    def use_reservoir(self):
+        """«Резервуар»: на время — бесконечные патроны и никакой перезарядки."""
+        p = self.player
+        if not p.alive or not p.has_reservoir or p.reservoir_cd > 0 or self.state != "playing" or self.paralysis_t > 0.0:
+            return
+        p.reservoir_cd = self.MAX_ABILITY_CD["reservoir"]
+        p.reservoir_t = RESERVOIR_TIME
+        p.reload_finished = None
+        for i, wk in enumerate(p.weapon_slots):
+            if wk in WEAPONS:
+                p.set_slot_ammo(i, p.weapon_mag_size(wk))
+                if i < len(p.weapon_reload):
+                    p.weapon_reload[i] = 0.0
+        self.sfx.play("power", 0.9)
+        self.add_player_float("РЕЗЕРВУАР!", (255, 205, 90), size=22, life=1.2)
+        self.fx_rings.append([p.x, p.y, 16.0, 132.0, 0.42, 0.42, (255, 205, 90), 4])
+        spawn_explosion(self.particles, p.x, p.y, (255, 214, 120), count=22, speed=260.0, life=0.5, size=2.4)
+        self.fx_flash_col = (255, 222, 150)
+        self.fx_flash_dur = 0.24
+        self.fx_flash_t = self.fx_flash_dur
+
+    def use_repair(self):
+        """«Ремкомплект»: мгновенно до +50% здоровья и полный щит."""
+        p = self.player
+        if not p.alive or not p.has_repair or p.repair_cd > 0 or self.state != "playing" or self.paralysis_t > 0.0:
+            return
+        p.repair_cd = self.MAX_ABILITY_CD["repair"]
+        heal = min(max(0.0, p.max_hp - p.hp), p.max_hp * REPAIR_HEAL_FRAC)
+        p.hp = min(p.max_hp, p.hp + heal)
+        p.shield = p.shield_max
+        p.shield_timer = 0.0
+        self.sfx.play("shield_ready", 0.9)
+        self.add_player_float("РЕМКОМПЛЕКТ!", (140, 240, 150), size=22, life=1.2)
+        if heal >= 1.0:
+            self.add_player_float(f"+{int(round(heal))} HP", GREEN, size=18, life=1.1)
+        self.add_player_float(f"ЩИТ {int(round(p.shield))}/{int(round(p.shield_max))}", CYAN, size=16, life=1.0)
+        self.fx_rings.append([p.x, p.y, 14.0, 118.0, 0.45, 0.45, (140, 240, 150), 4])
+        self.fx_rings.append([p.x, p.y, 8.0, 62.0, 0.32, 0.32, (225, 255, 230), 3])
+        spawn_explosion(self.particles, p.x, p.y, (140, 244, 172), count=26, speed=250.0, life=0.65, size=2.6)
+        # зелёные крестики-искры всплывают вокруг корабля
+        for _ in range(7):
+            ang = random.uniform(0.0, math.tau)
+            dd = random.uniform(14.0, 46.0)
+            self.fx_crosses.append([p.x + math.cos(ang) * dd, p.y + math.sin(ang) * dd,
+                                    random.uniform(0.55, 0.85), 0.85])
+        self.fx_flash_col = (150, 255, 180)
+        self.fx_flash_dur = 0.26
+        self.fx_flash_t = self.fx_flash_dur
+
+    def use_illusions(self):
+        """«Иллюзии»: две копии корабля отвлекают врагов и не наносят урона."""
+        p = self.player
+        if not p.alive or not p.has_illusions or p.illusions_cd > 0 or self.state != "playing" or self.paralysis_t > 0.0:
+            return
+        p.illusions_cd = self.MAX_ABILITY_CD["illusions"]
+        p.illusions_t = ILLUSIONS_TIME
+        self.decoys = [d for d in self.decoys if d["kind"] != "illusion"]
+        for _ in range(ILLUSIONS_COUNT):
+            ang = random.uniform(0.0, math.tau)
+            self.decoys.append({
+                "kind": "illusion",
+                "x": clamp(p.x + math.cos(ang) * 34.0, 24.0, WIDTH - 24.0),
+                "y": clamp(p.y + math.sin(ang) * 26.0, 60.0, HEIGHT - 90.0),
+                "vx": 0.0, "vy": 0.0, "t": ILLUSIONS_TIME, "life": ILLUSIONS_TIME,
+                "turn_t": random.uniform(0.1, 0.4), "ang": ang,
+                "phase": random.uniform(0.0, math.tau), "hp": 1.0, "flash": 0.0,
+            })
+        self.sfx.play("power", 0.85)
+        self.add_player_float("ИЛЛЮЗИИ!", (150, 205, 255), size=22, life=1.2)
+        self.fx_rings.append([p.x, p.y, 16.0, 150.0, 0.45, 0.45, (150, 205, 255), 4])
+        spawn_explosion(self.particles, p.x, p.y, (160, 210, 255), count=24, speed=280.0, life=0.5, size=2.4)
+        self.fx_flash_col = (170, 215, 255)
+        self.fx_flash_dur = 0.24
+        self.fx_flash_t = self.fx_flash_dur
+
+    def use_mind(self):
+        """«Игры разума»: копия корабля стреляет тем же уроном и принимает огонь на себя."""
+        p = self.player
+        if not p.alive or not p.has_mind or p.mind_cd > 0 or self.state != "playing" or self.paralysis_t > 0.0:
+            return
+        p.mind_cd = self.MAX_ABILITY_CD["mind"]
+        p.mind_t = MIND_TIME
+        self.decoys = [d for d in self.decoys if d["kind"] != "clone"]
+        self.decoys.append({
+            "kind": "clone", "x": clamp(p.x - 36.0, 24.0, WIDTH - 24.0),
+            "y": clamp(p.y - 20.0, 60.0, HEIGHT - 90.0),
+            "vx": 0.0, "vy": 0.0, "t": MIND_TIME, "life": MIND_TIME,
+            "hp": MIND_CLONE_HP, "max_hp": MIND_CLONE_HP, "cool": 0.2, "flash": 0.0,
+            "off_x": -38.0, "phase": random.uniform(0.0, math.tau),
+        })
+        self.sfx.play("levelup", 0.7)
+        self.add_player_float("ИГРЫ РАЗУМА!", (205, 140, 255), size=22, life=1.2)
+        self.fx_rings.append([p.x, p.y, 16.0, 140.0, 0.45, 0.45, (205, 140, 255), 4])
+        spawn_explosion(self.particles, p.x, p.y, (210, 150, 255), count=24, speed=280.0, life=0.5, size=2.4)
+        self.fx_flash_col = (215, 170, 255)
+        self.fx_flash_dur = 0.26
+        self.fx_flash_t = self.fx_flash_dur
+
+    # ------------------------------------------------ механика новых способностей
+    def enemy_target(self, e):
+        """Точка прицела врага: ближайшая иллюзия (если есть), иначе игрок."""
+        best, best_d = None, None
+        for d in getattr(self, "decoys", []):
+            if d["kind"] != "illusion" or d["t"] <= 0.0:
+                continue
+            dd = (d["x"] - e.x) ** 2 + (d["y"] - e.y) ** 2
+            if best_d is None or dd < best_d:
+                best, best_d = d, dd
+        if best is not None:
+            return best["x"], best["y"]
+        p = self.player
+        return p.x, p.y
+
+    def update_shell(self, dt):
+        """«Панцирь»: отталкивает врагов от купола и гасит вражеские снаряды на его границе."""
+        p = self.player
+        if p is None or not p.alive or p.shell_t <= 0.0:
+            return
+        R = SHELL_DIST
+        step_max = SHELL_PUSH * dt if dt > 0.0 else 30.0
+        for e in self.enemies:
+            if e.dead or getattr(e, "owner", None) is not None:
+                continue
+            dx = e.x - p.x
+            dy = e.y - p.y
+            dist = math.hypot(dx, dy)
+            min_d = R + e.r * 0.6
+            if dist < min_d:
+                if dist < 1e-3:
+                    dx, dy, dist = 0.0, -1.0, 1.0
+                ux, uy = dx / dist, dy / dist
+                push = min(min_d - dist, step_max)
+                nx, ny = ux * push, uy * push
+                e.x = clamp(e.x + nx, e.r, WIDTH - e.r)
+                e.y = max(e.r * 0.4, e.y + ny)
+                if e.kind != "boss":
+                    e.base_x = clamp(e.base_x + nx, e.r, WIDTH - e.r)
+                if dt > 0.0 and random.random() < 0.3:
+                    spawn_explosion(self.particles, p.x + ux * R, p.y + uy * R, (130, 255, 200),
+                                    count=1, speed=80.0, life=0.25, size=2.0)
+        r2 = R * R
+        for b in self.e_bullets:
+            if b.dead:
+                continue
+            if (b.x - p.x) ** 2 + (b.y - p.y) ** 2 <= r2:
+                b.dead = True
+                spawn_explosion(self.particles, b.x, b.y, (135, 255, 205),
+                                count=4, speed=120.0, life=0.3, size=2.0)
+
+    def update_decoys(self, dt):
+        """Движение иллюзий и копии «Игры разума», выстрелы копии."""
+        p = self.player
+        killed = []
+        for d in self.decoys:
+            d["t"] -= dt
+            d["flash"] = max(0.0, d.get("flash", 0.0) - dt)
+            if d["kind"] == "illusion":
+                # хаотичный полёт, подальше от игрока и в пределах поля
+                d["turn_t"] -= dt
+                if d["turn_t"] <= 0.0:
+                    d["turn_t"] = random.uniform(0.22, 0.55)
+                    d["ang"] = random.uniform(0.0, math.tau)
+                ax, ay = math.cos(d["ang"]), math.sin(d["ang"])
+                dx = d["x"] - p.x
+                dy = d["y"] - p.y
+                dist = math.hypot(dx, dy) or 1.0
+                if dist < 130.0:
+                    # держимся подальше от игрока
+                    ax += dx / dist * 2.4
+                    ay += dy / dist * 2.4
+                if d["x"] < 44.0:
+                    ax += 1.6
+                elif d["x"] > WIDTH - 44.0:
+                    ax -= 1.6
+                if d["y"] < 80.0:
+                    ay += 1.6
+                elif d["y"] > HEIGHT - 110.0:
+                    ay -= 1.6
+                n = math.hypot(ax, ay) or 1.0
+                spd = 195.0
+                k = min(1.0, dt * 6.0)
+                d["vx"] += ((ax / n) * spd - d["vx"]) * k
+                d["vy"] += ((ay / n) * spd - d["vy"]) * k
+                d["x"] = clamp(d["x"] + d["vx"] * dt, 22.0, WIDTH - 22.0)
+                d["y"] = clamp(d["y"] + d["vy"] * dt, 46.0, HEIGHT - 84.0)
+                if dt > 0.0 and random.random() < dt * 12.0:
+                    spawn_explosion(self.particles, d["x"], d["y"] + 12.0, (150, 205, 255),
+                                    count=1, speed=30.0, life=0.3, size=1.8)
+            else:
+                # копия держится рядом с игроком и стреляет его же оружием
+                d["phase"] += dt
+                tx = clamp(p.x + d["off_x"] + math.sin(d["phase"] * 1.7) * 10.0, 24.0, WIDTH - 24.0)
+                ty = clamp(p.y - 26.0 + math.cos(d["phase"] * 1.3) * 8.0, 60.0, HEIGHT - 74.0)
+                k = min(1.0, dt * 5.0)
+                d["x"] += (tx - d["x"]) * k
+                d["y"] += (ty - d["y"]) * k
+                d["cool"] = max(0.0, d.get("cool", 0.0) - dt)
+                if d["cool"] <= 0.0 and p.alive:
+                    d["cool"] = self.clone_fire(d)
+            if d["t"] <= 0.0 or (d["kind"] == "clone" and d["hp"] <= 0.0):
+                killed.append(d)
+        for d in killed:
+            self.decoys.remove(d)
+            col = (160, 210, 255) if d["kind"] == "illusion" else (210, 150, 255)
+            spawn_explosion(self.particles, d["x"], d["y"], col, count=10, speed=150.0, life=0.35, size=2.2)
+
+    def clone_fire(self, d):
+        """Выстрел копии «Игры разума»: то же оружие и тот же урон, что у игрока."""
+        p = self.player
+        key = p.weapon_key()
+        spec = WEAPONS.get(key, WEAPONS[W_START])
+        cd = float(spec.get("cd", 0.27)) * p.fire_mult
+        n = max(1, int(spec.get("shots", 1)))
+        spread = float(spec.get("spread", 0.0))
+        vertical = -math.pi / 2.0
+        if n <= 1:
+            angles = [vertical]
+        else:
+            angles = [vertical - spread / 2.0 + spread * i / (n - 1) for i in range(n)]
+        speed = float(spec.get("speed", 780.0))
+        dmg = p.damage * float(spec.get("dmg", 1.0))
+        col = WEAPON_SHOT_COLORS.get(key, WEAPON_COLORS.get(spec.get("rarity", "common"), CYAN))
+        mz_y = d["y"] - 14.0
+        for ang in angles:
+            self.p_bullets.append(
+                Bullet(d["x"], mz_y, math.cos(ang) * speed, math.sin(ang) * speed,
+                       r=spec.get("r", 4), dmg=dmg, friendly=True, color=col,
+                       pierce=int(spec.get("pierce", 0)), explode=float(spec.get("explode", 0.0)),
+                       homing=float(spec.get("homing", 0.0)), chain=int(spec.get("chain", 0)),
+                       blackhole=int(spec.get("blackhole", 0)), style=key)
+            )
+        self.muzzle_fx.append({"x": d["x"], "y": mz_y, "key": key, "t": 0.08, "dur": 0.08})
+        return cd
+
+    def hit_decoy(self, d, dmg=0.0):
+        """Попадание в копию корабля: иллюзия рассеивается, копия теряет прочность."""
+        d["flash"] = 0.12
+        if d["kind"] == "clone":
+            d["hp"] -= float(dmg) if dmg > 0.0 else 10.0
+            spawn_explosion(self.particles, d["x"], d["y"], (210, 150, 255),
+                            count=6, speed=140.0, life=0.3, size=2.2)
+            if d["hp"] <= 0.0:
+                self.add_player_float("КОПИЯ РАЗБИТА", (205, 140, 255), size=15, life=0.9)
+        else:
+            d["t"] = 0.0
+            spawn_explosion(self.particles, d["x"], d["y"], (150, 205, 255),
+                            count=10, speed=170.0, life=0.32, size=2.2)
+
     def update(self, dt):
+        if getattr(self, "_resize_pending", False):
+            self._resize_wait -= dt
+            if self._resize_wait <= 0.0:
+                self._resize_pending = False
+                if not self.fullscreen:
+                    self.apply_window()
         self.shake = max(0.0, self.shake - dt)
         # эффекты способностей и боссов, паралич, уведомления тикают только в бою
         # (и на экране смерти): на паузе и при выборе улучшений время для них замирает
@@ -6902,10 +9135,11 @@ class Game:
         elif self.state == "playing":
             self.update_playing(dt)
             if self.view_mode() == "25d":
-                self.p3d.tick(dt, 0.45 if self.player.stasis_t > 0 else 1.0)
+                self._sync_p3d().tick(dt, 0.45 if self.player.stasis_t > 0 else 1.0)
         elif self.state == "shop":
             self.starfield.update(dt)
             self.shop_msg_t = max(0.0, self.shop_msg_t - dt)
+            self.shop_time += dt
         elif self.state in ("stats", "howto", "settings", "profiles", "confirm_exit", "keybinds", "character"):
             self.starfield.update(dt)
             self.update_decor(dt)
@@ -6913,6 +9147,8 @@ class Game:
                 self.prof_msg_t = max(0.0, self.prof_msg_t - dt)
             elif self.state == "character":
                 self.char_msg_t = max(0.0, self.char_msg_t - dt)
+                self.char_bob += dt
+                self._update_char_ship(dt)
             elif self.state == "keybinds":
                 self.bind_msg_t = max(0.0, self.bind_msg_t - dt)
             elif self.state == "settings":
@@ -6937,6 +9173,20 @@ class Game:
         old = (st.scale, st.ox, st.oy)
         WIDTH = CORE_W
         set_render(self.k, (self.W - CORE_W) / 2.0, 0.0)
+        try:
+            fn()
+        finally:
+            WIDTH = saved
+            st.scale, st.ox, st.oy = old
+
+    def draw_in_field(self, fn):
+        """Рисует экран на всё поле (ширина self.W): логические координаты 0..WIDTH на весь экран."""
+        global WIDTH
+        saved = WIDTH
+        st = pg._ss_render
+        old = (st.scale, st.ox, st.oy)
+        WIDTH = self.W
+        set_render(self.k, 0.0, 0.0)
         try:
             fn()
         finally:
@@ -6981,7 +9231,10 @@ class Game:
         try:
             if self.state in MENU_SCREENS or self.state == "shop":
                 self.draw_menu_background()
-                self.draw_in_column(self.draw_menu_state)
+                if self.state == "character":
+                    self.draw_in_field(self.draw_menu_state)
+                else:
+                    self.draw_in_column(self.draw_menu_state)
                 self.draw_fade()
                 return
             set_render(self.k, 0.0, 0.0)
@@ -7034,7 +9287,7 @@ class Game:
 
     def draw_world(self):
         if self.view_mode() == "25d":
-            self.p3d.draw()
+            self._sync_p3d().draw()
         else:
             self.draw_world_2d()
         self.draw_world_fx()
@@ -7042,7 +9295,12 @@ class Game:
     def draw_world_2d(self):
         w = self.world
         w.fill(BG)
-        self.starfield.draw(w)
+        mid = self.active_map()
+        if mid == "default":
+            self.starfield.draw(w)
+        else:
+            w.blit(_get_map_bg2d(mid), (rx(0), ry(0)))
+            draw_map_anim(w, pg.Rect(0, 0, WIDTH, HEIGHT), mid, self.time)
         for bh in self.blackholes:
             self.draw_blackhole_2d(w, bh)
         for pu in self.powerups:
@@ -7060,7 +9318,8 @@ class Game:
         self.draw_interactives_2d(w)
         p = self.player
         if p.alive and not (p.invuln > 0 and int(p.invuln * 12) % 2 == 1):
-            draw_player_ship(w, p.x, p.y + p.recoil, self.time, p.shield > 0, SKINS.get(p.skin, SKINS["default"]))
+            draw_player_ship(w, p.x, p.y + p.recoil, self.time, p.shield > 0,
+                             SKINS.get(p.skin, SKINS["default"]), p.weapon_key())
         for m in self.muzzle_fx:
             draw_muzzle_style(w, m["x"], m["y"], m["key"], clamp(m["t"] / m["dur"], 0.0, 1.0))
         for pt in self.particles:
@@ -7149,15 +9408,17 @@ class Game:
         # пульсирующее свечение логотипа
         pulse = 0.5 + 0.5 * math.sin(t * 2.2)
         glow = (int(30 + 26 * pulse), int(98 + 34 * pulse), int(150 + 40 * pulse))
-        draw_glow_text(s, "ЗВЁЗДНЫЙ", 48, (235, 248, 255), (WIDTH // 2, 84), glow)
-        draw_glow_text(s, "ПАТРУЛЬ", 62, CYAN, (WIDTH // 2, 146), glow)
+        draw_glow_text(s, "АПОГЕЙ", 50, (235, 248, 255), (WIDTH // 2, 84), glow)
+        draw_glow_text(s, "ВСЕЛЕННОЙ", 48, CYAN, (WIDTH // 2, 146), glow)
         draw_text(s, "космический шутер", 18, DIM, (WIDTH // 2, 200), anchor="center")
 
-        # демонстрационный корабль (в надетом скине)
+        # демонстрационный корабль (в надетом скине, со стволом из профиля)
         skin = SKINS.get(self.profile.get("skin", "default"), SKINS["default"])
+        prof_slots = self.profile.get("weapon_slots") or []
+        title_wk = next((w for w in prof_slots if w in WEAPONS), W_START)
         sx = WIDTH - 74 + math.sin(t * 0.9) * 14
         sy = 172 + math.sin(t * 1.7) * 6
-        draw_player_ship(s, sx, sy, t, False, skin)
+        draw_player_ship(s, sx, sy, t, False, skin, title_wk)
 
         # кнопки меню
         self.menu_rects = []
@@ -7384,11 +9645,19 @@ class Game:
 
         self.bind_rows = []
         n = len(actions)
-        x, w, h, gap = 46, WIDTH - 92, 42, 6
+        cols = 2 if n > 8 else 1
+        rows_per = (n + cols - 1) // cols
+        x0, total_w = 46, WIDTH - 92
+        col_gap = 18
+        w = (total_w - col_gap * (cols - 1)) // cols
+        h = 38 if cols == 2 else 42
+        gap = 6
         y = 148
         t = pg.time.get_ticks() / 1000.0
         for i, (action, label) in enumerate(actions):
-            r = pg.Rect(x, y, w, h)
+            col = i // rows_per
+            row = i % rows_per
+            r = pg.Rect(x0 + col * (w + col_gap), y + row * (h + gap), w, h)
             self.bind_rows.append(r)
             sel = (i == self.bind_index and self.bind_mode is None)
             waiting = (self.bind_mode == action)
@@ -7401,15 +9670,19 @@ class Game:
             else:
                 pg.draw.rect(s, (10, 16, 34), r, border_radius=10)
                 pg.draw.rect(s, (40, 58, 96), r, 1, border_radius=10)
-            draw_text(s, label, 17, WHITE if (sel or waiting) else (200, 210, 230), (r.x + 16, r.centery), anchor="midleft")
+            draw_text(s, label, 15 if cols == 2 else 17, WHITE if (sel or waiting) else (200, 210, 230),
+                      (r.x + 14, r.centery), anchor="midleft")
             if waiting:
                 blink = 0.5 + 0.5 * math.sin(t * 8.0)
                 wait_txt = "НАЖМИТЕ КНОПКУ…" if is_pad else "НАЖМИТЕ КЛАВИШУ…"
-                draw_text(s, wait_txt, 15, (255, int(190 + 50 * blink), 110), (r.right - 16, r.centery), anchor="midright")
+                draw_text(s, wait_txt, 13 if cols == 2 else 15, (255, int(190 + 50 * blink), 110),
+                          (r.right - 12, r.centery), anchor="midright")
             else:
                 val_txt = self.pad_bind_text(action) if is_pad else self.bind_text(action)
-                draw_text(s, val_txt, 16, CYAN if sel else (160, 200, 235), (r.right - 16, r.centery), anchor="midright")
-            y += h + gap
+                draw_text(s, val_txt, 14 if cols == 2 else 16, CYAN if sel else (160, 200, 235),
+                          (r.right - 12, r.centery), anchor="midright")
+        x, w = x0, total_w
+        y = y + rows_per * (h + gap) + 4
 
         # кнопка сброса
         r = pg.Rect(x, y, w, 40)
@@ -7535,81 +9808,503 @@ class Game:
 
     def draw_character(self):
         s = self.screen
-        prof = self.profile
+        prof = self.profile or {}
         self.draw_back_button(s)
-        draw_glow_text(s, "ПЕРСОНАЖ", 30, WHITE, (WIDTH // 2, 30), (60, 110, 170))
+        draw_glow_text(s, "ПЕРСОНАЖ", 30, WHITE, (WIDTH // 2, 28), (60, 110, 170))
 
-        # --- два слота оружия ---
         slots = prof.get("weapon_slots") or [W_START, None]
-        self.char_slot_rects = []
-        sw = (WIDTH - 30 - 10) // 2
+        owned = prof.get("weapons") or {}
+        shop = prof.get("shop") or {}
+        self.char_weapon_pills = [wk for wk in WEAPON_KEYS if owned.get(wk) or wk == W_START]
+        self.char_skin_pills = profile_skin_list(prof)
+        if self.char_index >= len(self.char_weapon_pills):
+            self.char_index = 0
+
+        # --- раскладка: три пары ячеек друг напротив друга ---
+        # --- способности (E/F) сверху, оружие на уровне модели, модули снизу ---
+        cx = WIDTH // 2
+        cy = 286
+        margin = int(clamp(WIDTH * 0.035, 20, 70))
+        cell_w = int(clamp(WIDTH * 0.215, 156, 300))
+        cell_h = 86
+        left_x = margin
+        right_x = WIDTH - margin - cell_w
+        ab_cell_cy = cy - 152
+        mod_cy = cy + 152
+
+        cells = self._char_cells(slots, owned, shop)
+        self.char_cells = cells
+        self.char_cell_rects = []
+
+        # два слота активных способностей (E и F) — парой друг напротив друга
+        self.char_cell_rects.append(pg.Rect(left_x, ab_cell_cy - cell_h // 2, cell_w, cell_h))
+        self.char_cell_rects.append(pg.Rect(right_x, ab_cell_cy - cell_h // 2, cell_w, cell_h))
+        # оружие: два слота напротив друг друга на уровне модели
+        self.char_cell_rects.append(pg.Rect(left_x, cy - cell_h // 2, cell_w, cell_h))
+        self.char_cell_rects.append(pg.Rect(right_x, cy - cell_h // 2, cell_w, cell_h))
+        # модули: пара снизу
+        self.char_cell_rects.append(pg.Rect(left_x, mod_cy - cell_h // 2, cell_w, cell_h))
+        self.char_cell_rects.append(pg.Rect(right_x, mod_cy - cell_h // 2, cell_w, cell_h))
+
+        # --- объёмная сцена: ореол, кольца-орбиты, лучи подиума ---
+        self._draw_char_stage(s, cx, cy)
+
+        # --- линии от ячеек к модели ---
+        for i, r in enumerate(self.char_cell_rects):
+            hovered = (i == self.char_cell_hover)
+            cell = cells[i]
+            p_cell = (clamp(cx, r.left, r.right), clamp(cy, r.top, r.bottom))
+            dx = r.centerx - cx
+            dy = r.centery - cy
+            dist = math.hypot(dx, dy) or 1.0
+            ux, uy = dx / dist, dy / dist
+            p_ship = (cx + ux * 84, cy + uy * 84)
+            if hovered:
+                pg.draw.line(s, (34, 66, 128), p_cell, p_ship, 4)
+                pg.draw.line(s, (130, 190, 255), p_cell, p_ship, 2)
+            else:
+                pg.draw.line(s, (20, 34, 66), p_cell, p_ship, 2)
+                pg.draw.line(s, (62, 96, 152), p_cell, p_ship, 1)
+            pg.draw.circle(s, cell["color"] if hovered else (86, 118, 176),
+                           p_cell, 4 if hovered else 3)
+            pg.draw.circle(s, cell["color"] if hovered else (60, 90, 140),
+                           (int(p_ship[0]), int(p_ship[1])), 3 if hovered else 2)
+
+        # --- модель персонажа в центре (активный скин) ---
+        self.char_ship_rect = pg.Rect(cx - 92, cy - 100, 184, 200)
+        self._draw_char_ship(s, cx, cy)
+
+        # --- ячейки: плиты с тенью, толщиной и бликом ---
+        for i, r0 in enumerate(self.char_cell_rects):
+            cell = cells[i]
+            hovered = (i == self.char_cell_hover)
+            kind_c = cell["kind"]
+            sel = ((kind_c == "weapon" and self.char_slot_kind == "weapon"
+                    and cell["slot"] == self.char_slot)
+                   or (kind_c == "ability_slot" and self.char_slot_kind == "ability"
+                       and cell["slot"] == self.char_ab_slot))
+            accent = cell["color"]
+            r = r0.move(0, -3) if hovered else r0
+            # тень и «толщина» плиты (объём)
+            pg.draw.rect(s, (3, 6, 14), r.move(5, 8), border_radius=12)
+            pg.draw.rect(s, (7, 12, 26), r.move(0, 4), border_radius=12)
+            pg.draw.rect(s, (10, 16, 34), r.move(0, 2), border_radius=12)
+            face = (24, 44, 84) if hovered else ((15, 26, 52) if sel else (11, 19, 40))
+            pg.draw.rect(s, face, r, border_radius=12)
+            pg.draw.rect(s, accent if (hovered or sel) else (42, 62, 104), r,
+                         2 if (hovered or sel) else 1, border_radius=12)
+            # блик по верхней грани
+            pg.draw.line(s, (72, 106, 164) if hovered else (42, 62, 100),
+                         (r.x + 14, r.y + 2), (r.right - 14, r.y + 2), 1)
+            # значок: иконка способности/оружия или буква категории
+            bh, bx = 32, r.x + 10
+            by = r.y + (r.height - bh) // 2
+            pg.draw.rect(s, (18, 30, 58) if not hovered else (30, 52, 98),
+                         (bx, by, bh, bh), border_radius=8)
+            pg.draw.rect(s, accent, (bx, by, bh, bh), 1, border_radius=8)
+            icon_key = cell.get("icon")
+            wk_cell = cell.get("wk")
+            if icon_key:
+                ic = get_icon_surface(icon_key, accent, 26)
+                s.blit(ic, ic.get_rect(center=rp(bx + bh // 2, by + bh // 2)))
+            elif wk_cell:
+                ic = get_icon_surface("w_" + wk_cell, accent, 26)
+                s.blit(ic, ic.get_rect(center=rp(bx + bh // 2, by + bh // 2)))
+            else:
+                draw_text(s, cell["tag"], 20, accent,
+                          (bx + bh // 2, by + bh // 2), anchor="center")
+            # заголовок и статус
+            tx = bx + bh + 10
+            tw = r.right - tx - 8
+            draw_fit_text(s, cell["title"], 14, WHITE if (hovered or sel) else (210, 218, 236),
+                          (tx, r.y + 12), tw)
+            draw_fit_text(s, cell["status"], 11, accent if (hovered or sel) else (146, 158, 186),
+                          (tx, r.y + 34), tw)
+
+        # --- сообщение ---
+        if self.char_msg and self.char_msg_t > 0:
+            draw_text(s, self.char_msg, 13, self.char_msg_col, (WIDTH // 2, 497), anchor="center")
+
+        # --- панель информации о ячейке ---
+        info = pg.Rect(margin, 504, WIDTH - margin * 2, 54)
+        pg.draw.rect(s, (3, 6, 14), info.move(4, 5), border_radius=10)
+        pg.draw.rect(s, (10, 16, 34), info, border_radius=10)
+        pg.draw.rect(s, (46, 64, 104), info, 1, border_radius=10)
+        if 0 <= self.char_cell_hover < len(cells):
+            cell = cells[self.char_cell_hover]
+            icon_key = cell.get("icon") or ("w_" + cell["wk"] if cell.get("wk") else None)
+            desc_w = info.width - 32 - (52 if icon_key else 0)
+            draw_text(s, cell["title"], 14, cell["color"], (info.x + 16, info.y + 7))
+            draw_fit_text(s, cell["desc"], 11, (190, 200, 222), (info.x + 16, info.y + 28),
+                          desc_w)
+            if icon_key:
+                ic = get_icon_surface(icon_key, cell["color"], 38)
+                s.blit(ic, ic.get_rect(center=rp(info.right - 40, info.centery)))
+        else:
+            draw_text(s, "Наведите курсор на ячейку или на модель", 13, (150, 162, 190),
+                      (info.x + 16, info.y + 6))
+            draw_text(s, "Выберите слот способности или оружия — список появится внизу",
+                      11, (110, 122, 148), (info.x + 16, info.y + 28))
+
+        # --- статы: урон и перезарядка оружия выбранного слота с учётом улучшений ---
+        p = self.player
+        wk_sel = None
+        if 0 <= self.char_slot < len(slots) and slots[self.char_slot] in WEAPONS:
+            wk_sel = slots[self.char_slot]
+        if wk_sel is None:
+            for wv in slots:
+                if wv in WEAPONS:
+                    wk_sel = wv
+                    break
+        if wk_sel is None:
+            wk_sel = W_START
+        spec = WEAPONS[wk_sel]
+        shots = max(1, int(spec.get("shots", 1) or 1))
+        bullet_dmg = p.damage * float(spec.get("dmg", 1.0))
+        dmg_txt = f"УРОН {fmt_num(bullet_dmg)}" + (f"×{shots}" if shots > 1 else "")
+        cd_eff = float(spec.get("cd", 0.27)) * p.fire_mult
+        stat_items = [
+            (dmg_txt, (255, 190, 120)),
+            (f"ПЕРЕЗАРЯДКА {fmt_num(round(cd_eff, 2))} с", (150, 220, 255)),
+            (f"HP {p.max_hp}", (130, 232, 160)),
+            (f"СКОРОСТЬ {fmt_num(p.speed)}", (220, 200, 150)),
+        ]
+        for j, (txt, col) in enumerate(stat_items):
+            fx = margin + (WIDTH - 2 * margin) * (j + 0.5) / 4.0
+            draw_text(s, txt, 13, col, (fx, 567), anchor="center")
+
+        # --- нижнее окно: список того, что выбрано — оружие или навыки ---
+        gap = 8
+        grid_top = 598
+        area_w = WIDTH - margin * 2
+        self.char_pill_rects = []
+        self.char_ab_pill_rects = []
+        pill_h = 38
+        row_gap = 4
+        if self.char_slot_kind == "ability":
+            # --- все способности (купленные и нет) для выбранного слота E/F ---
+            ab_slots = profile_ability_slots(prof)
+            s_idx = 1 if self.char_ab_slot else 0
+            other_idx = 1 - s_idx
+            draw_text(s, f"НАВЫКИ  ·  СЛОТ {s_idx + 1} ({ABILITY_KEY_LABELS[s_idx]})",
+                      12, (255, 185, 100), (margin, 579))
+            n_ab = len(ABILITY_ORDER)
+            cols_ab = 4
+            gap_ab = 8
+            pw = (area_w - (cols_ab - 1) * gap_ab) // cols_ab
+            rows = (n_ab + cols_ab - 1) // cols_ab
+            for j, kind in enumerate(ABILITY_ORDER):
+                ab = ABILITIES[kind]
+                row = j // cols_ab
+                idx_col = j % cols_ab
+                cnt = min(cols_ab, n_ab - row * cols_ab)
+                row_w = cnt * pw + (cnt - 1) * gap_ab
+                rx0 = margin + (area_w - row_w) // 2
+                gy = grid_top + row * (pill_h + row_gap)
+                r = pg.Rect(rx0 + idx_col * (pw + gap_ab), gy, pw, pill_h)
+                self.char_ab_pill_rects.append(r)
+                owned_ab = shop.get(ab["shop"], 0) > 0
+                sel = (j == self.char_ab_index)
+                in_slot = (ab_slots[s_idx] == kind)
+                other_slot = (ab_slots[other_idx] == kind)
+                col = ab["col"]
+                pg.draw.rect(s, (4, 8, 18), r.move(3, 4), border_radius=9)
+                face = (34, 30, 52) if in_slot else ((30, 46, 86) if sel else (12, 20, 42))
+                pg.draw.rect(s, face, r, border_radius=9)
+                bc = col if (sel or in_slot) else ((40, 58, 96) if owned_ab else (32, 40, 62))
+                pg.draw.rect(s, bc, r, 2 if (sel or in_slot) else 1, border_radius=9)
+                isz = 20
+                ic_col = col if owned_ab else (96, 104, 126)
+                s.blit(get_icon_surface(ab["shop"], ic_col, isz),
+                       rp(r.x + 10, r.y + (pill_h - isz) // 2))
+                ncol = WHITE if (sel or in_slot) else ((208, 216, 232) if owned_ab else (140, 150, 172))
+                draw_fit_text(s, ab["name"], 12, ncol, (r.x + 38, r.y + 4), pw - 48)
+                if in_slot:
+                    st_txt = f"В СЛОТЕ {s_idx + 1} ({ABILITY_KEY_LABELS[s_idx]})"
+                    st_col = GREEN
+                elif other_slot:
+                    st_txt = "в другом слоте — нажмите, чтобы поменять"
+                    st_col = (190, 170, 240)
+                elif owned_ab:
+                    st_txt = "куплено — нажмите, чтобы надеть"
+                    st_col = (150, 162, 190)
+                else:
+                    st_txt = "не куплено в магазине"
+                    st_col = (180, 128, 128)
+                draw_fit_text(s, st_txt, 10, st_col, (r.x + 38, r.y + 21), pw - 48)
+        else:
+            # --- оружие (пилюли, автоматический перенос по строкам) ---
+            draw_text(s, f"ОРУЖИЕ  ·  СЛОТ {self.char_slot + 1}",
+                      12, (255, 185, 100), (margin, 579))
+            pills = self.char_weapon_pills
+            n = len(pills)
+            cols = max(1, (area_w + gap) // (148 + gap))
+            if n:
+                cols = min(cols, n)
+                rows = (n + cols - 1) // cols
+                if rows > 3:
+                    rows = 3
+                    cols = (n + rows - 1) // rows
+            else:
+                rows = 0
+            pw = (area_w - (cols - 1) * gap) // cols if cols else 0
+            pill_h = 38 if rows <= 2 else 26
+            idx = 0
+            for row in range(rows):
+                cnt = min(cols, n - idx)
+                row_w = cnt * pw + (cnt - 1) * gap
+                rx0 = margin + (area_w - row_w) // 2
+                gy = grid_top + row * (pill_h + row_gap)
+                for c in range(cnt):
+                    wk = pills[idx]
+                    i = idx
+                    r = pg.Rect(rx0 + c * (pw + gap), gy, pw, pill_h)
+                    self.char_pill_rects.append(r)
+                    sel = (i == self.char_index)
+                    pg.draw.rect(s, (4, 8, 18), r.move(3, 4), border_radius=9)
+                    pg.draw.rect(s, (30, 46, 86) if sel else (12, 20, 42), r, border_radius=9)
+                    pg.draw.rect(s, CYAN if sel else (40, 58, 96), r, 2 if sel else 1, border_radius=9)
+                    col = WEAPON_COLORS.get(WEAPONS[wk]["rarity"], CYAN)
+                    tags = []
+                    if len(slots) > 0 and slots[0] == wk:
+                        tags.append("СЛ.1")
+                    if len(slots) > 1 and slots[1] == wk:
+                        tags.append("СЛ.2")
+                    if pill_h >= 34:
+                        s.blit(get_icon_surface("w_" + wk, col, 20),
+                               rp(r.x + 10, r.y + (pill_h - 20) // 2))
+                        draw_fit_text(s, WEAPONS[wk]["name"], 12, WHITE if sel else (208, 216, 232),
+                                      (r.x + 38, r.y + 4), pw - 48)
+                        if tags:
+                            draw_text(s, " · ".join(tags), 10, GREEN, (r.x + 38, r.y + 21))
+                    else:
+                        isz = 16
+                        s.blit(get_icon_surface("w_" + wk, col, isz),
+                               rp(r.x + 6, r.y + (pill_h - isz) // 2))
+                        tw = pw - 6 - 24 - (28 if tags else 4)
+                        draw_fit_text(s, WEAPONS[wk]["name"], 11, WHITE if sel else (208, 216, 232),
+                                      (r.x + 24, r.centery), tw, anchor="midleft")
+                        if tags:
+                            draw_text(s, "·".join(t.replace("СЛ.", "") for t in tags), 9, GREEN,
+                                      (r.right - 6, r.centery), anchor="midright")
+                    idx += 1
+
+        # --- скины (пилюли) ---
+        grid_h = rows * pill_h + max(0, rows - 1) * row_gap if rows else 0
+        grid_bottom = grid_top + grid_h
+        skin_label_y = grid_bottom + 8
+        draw_text(s, "СКИНЫ", 12, (255, 130, 200), (margin, skin_label_y))
+        skins = self.char_skin_pills
+        n = len(skins)
+        skin_gap = 6 if n > 6 else gap
+        skin_area = min(area_w, 118 * n)
+        skx0 = (WIDTH - skin_area) // 2
+        pw = (skin_area - (n - 1) * skin_gap) // n if n else 0
+        hint_y = 746
+        skin_y = skin_label_y + 16
+        skin_h = max(22, min(34, hint_y - 8 - skin_y))
+        self.char_skin_rects = []
+        skin_names = {sk: SKINS.get(sk, {}).get("name", sk) for sk in skins}
+        for i, sk in enumerate(skins):
+            r = pg.Rect(skx0 + i * (pw + skin_gap), skin_y, pw, skin_h)
+            self.char_skin_rects.append(r)
+            owned_sk = shop.get("skin_" + sk, 0) > 0 or sk == "default"
+            sel = (prof.get("skin", "default") == sk)
+            pg.draw.rect(s, (4, 8, 18), r.move(3, 4), border_radius=9)
+            pg.draw.rect(s, (40, 22, 44) if sel else (12, 20, 42), r, border_radius=9)
+            pg.draw.rect(s, (255, 130, 200) if sel else (40, 58, 96), r,
+                         2 if sel else 1, border_radius=9)
+            st_col = GREEN if sel else (150, 162, 190)
+            st_txt = "НАДЕТО" if sel else ("куплено" if owned_sk else "")
+            # раскладка по центру плашки: имя + статус, без вылезания за границы
+            if skin_h >= 32:
+                nsz, ssz = 12, 10
+                nh, sh_ = 16, 14
+            else:
+                nsz, ssz = 10, 9
+                nh, sh_ = 14, 12
+            block_h = nh + (1 + sh_ if st_txt else 0)
+            ty = r.centery - block_h // 2
+            draw_fit_text(s, skin_names.get(sk, sk), nsz, WHITE if sel else (208, 216, 232),
+                          (r.centerx, ty), pw - 12, anchor="midtop")
+            if st_txt:
+                draw_text(s, st_txt, ssz, st_col, (r.centerx, ty + nh + 1), anchor="midtop")
+
+        draw_text(s, "↑↓ — выбор из списка  ·  ← → — слот  ·  TAB — оружие / навыки  ·  ENTER — установить  ·  ESC — назад",
+                  11, (140, 150, 175), (WIDTH // 2, hint_y), anchor="center")
+
+    def _char_cells(self, slots, owned, shop):
+        """Ячейки: 2 слота способностей (E/F), 2 слота оружия, 2 модуля."""
+        cells = []
+        prof = self.profile or {}
+        aslots = profile_ability_slots(prof)
+        ab_sel = (self.char_slot_kind == "ability")
+        wp_sel = (self.char_slot_kind == "weapon")
+        # два слота активных способностей (E и F) — только их можно применять в бою
+        for i in range(ABILITY_SLOTS):
+            key_lbl = ABILITY_KEY_LABELS[i]
+            seld = ab_sel and i == self.char_ab_slot
+            kind = aslots[i] if i < len(aslots) else None
+            if kind in ABILITIES:
+                ab = ABILITIES[kind]
+                cells.append({
+                    "kind": "ability_slot", "key": str(i), "tag": "С", "slot": i,
+                    "icon": ab["shop"], "ab": kind,
+                    "title": ab["name"], "desc": ab["desc"],
+                    "status": f"СЛОТ {i + 1} · {key_lbl}" + (" · выбран" if seld else ""),
+                    "color": ab["col"],
+                })
+            else:
+                cells.append({
+                    "kind": "ability_slot", "key": str(i), "tag": "С", "slot": i,
+                    "icon": None, "ab": None,
+                    "title": "— пусто —",
+                    "desc": "Слот способности пуст — выберите навык в списке внизу",
+                    "status": f"СЛОТ {i + 1} · {key_lbl}" + (" · выбран" if seld else ""),
+                    "color": (130, 140, 165),
+                })
         for i in range(WEAPON_SLOTS):
-            r = pg.Rect(15 + i * (sw + 10), 68, sw, 48)
-            self.char_slot_rects.append(r)
-            sel = (i == self.char_slot)
-            pg.draw.rect(s, (22, 48, 92) if sel else (10, 16, 34), r, border_radius=10)
-            pg.draw.rect(s, CYAN if sel else (40, 58, 96), r, 2 if sel else 1, border_radius=10)
-            draw_text(s, f"СЛОТ {i + 1}" + ("  ·  ВЫБРАН" if sel else ""), 11,
-                      CYAN if sel else (130, 140, 165), (r.x + 10, r.y + 5))
+            seld = wp_sel and i == self.char_slot
             wk = slots[i] if i < len(slots) else None
             if wk and wk in WEAPONS:
-                wcol = WEAPON_COLORS.get(WEAPONS[wk]["rarity"], CYAN)
-                draw_text(s, WEAPONS[wk]["name"], 14, wcol, (r.x + 10, r.y + 24))
+                rarity = WEAPONS[wk]["rarity"]
+                cells.append({
+                    "kind": "weapon", "key": str(i), "tag": "О",
+                    "title": WEAPONS[wk]["name"],
+                    "desc": WEAPONS[wk]["desc"],
+                    "status": f"СЛОТ {i + 1}" + (" · выбран" if seld else ""),
+                    "color": WEAPON_COLORS.get(rarity, CYAN),
+                    "slot": i, "wk": wk,
+                })
             else:
-                draw_text(s, "— пусто —", 14, (110, 120, 145), (r.x + 10, r.y + 24))
+                cells.append({
+                    "kind": "weapon", "key": str(i), "tag": "О",
+                    "title": "— пусто —",
+                    "desc": "Слот свободен — выберите оружие в списке внизу",
+                    "status": f"СЛОТ {i + 1}" + (" · выбран" if seld else ""),
+                    "color": (130, 140, 165),
+                    "slot": i, "wk": None,
+                })
+        cells.append({
+            "kind": "module", "key": "mod1", "tag": "М",
+            "title": "Модуль 1",
+            "desc": "Модули пока не спроектированы — заготовка",
+            "status": "в разработке",
+            "color": (176, 156, 240),
+        })
+        cells.append({
+            "kind": "module", "key": "mod2", "tag": "М",
+            "title": "Модуль 2",
+            "desc": "Модули пока не спроектированы — заготовка",
+            "status": "в разработке",
+            "color": (176, 156, 240),
+        })
+        return cells
 
-        if self.char_msg and self.char_msg_t > 0:
-            draw_text(s, self.char_msg, 13, self.char_msg_col, (WIDTH // 2, 128), anchor="center")
+    def _draw_char_stage(self, s, cx, cy):
+        """Объёмная сцена под моделью: ореол, перспективный подиум и орбиты."""
+        t = self.char_bob
+        # мягкий ореол за моделью
+        pg.draw.circle(s, (12, 24, 48), (int(cx), int(cy)), 122)
+        pg.draw.circle(s, (16, 30, 60), (int(cx), int(cy)), 98)
+        pg.draw.circle(s, (20, 38, 76), (int(cx), int(cy)), 74)
+        # перспективный подиум (эллипсы в 3D-плоскости)
+        base_y = cy + 88
+        for w_, h_, col, lw in ((320, 66, (42, 70, 124), 2),
+                                (244, 50, (30, 52, 96), 1),
+                                (168, 34, (22, 40, 76), 1)):
+            pg.draw.ellipse(s, col, (cx - w_ // 2, base_y - h_ // 2, w_, h_), lw)
+        # спицы подиума (медленно вращаются — ощущение объёма)
+        for k in range(8):
+            ang = k * math.pi / 4.0 + t * 0.12
+            x0 = cx + math.cos(ang) * 46
+            y0 = base_y + math.sin(ang) * 10
+            x1 = cx + math.cos(ang) * 160
+            y1 = base_y + math.sin(ang) * 33
+            pg.draw.line(s, (24, 42, 80), (x0, y0), (x1, y1), 1)
 
-        # --- список: оружие, затем скины ---
-        items = self.char_items()
-        self.char_rects = []
-        y = 142
-        last_kind = None
-        for i, (kind, key) in enumerate(items):
-            if kind != last_kind:
-                last_kind = kind
-                head = "ОРУЖИЕ" if kind == "weapon" else "СКИНЫ"
-                hcol = (255, 185, 100) if kind == "weapon" else (255, 130, 200)
-                draw_text(s, head, 12, hcol, (24, y))
-                lw = get_font(12).size(head)[0]
-                pg.draw.line(s, tuple(int(c * 0.45) for c in hcol), (24 + lw + 12, y + 8), (WIDTH - 24, y + 8), 1)
-                y += 20
-            r = pg.Rect(15, y, WIDTH - 30, 28)
-            self.char_rects.append(r)
-            sel = (i == self.char_index)
-            if sel:
-                pg.draw.rect(s, (26, 40, 74), r, border_radius=7)
-                pg.draw.rect(s, CYAN, r, 1, border_radius=7)
-            if kind == "weapon":
-                col = WEAPON_COLORS.get(WEAPONS[key]["rarity"], CYAN)
-                s.blit(get_icon_surface("w_" + key, col, 18), rp(r.x + 5, r.y + 5))
-                draw_text(s, WEAPONS[key]["name"], 15, WHITE if sel else (208, 216, 232), (r.x + 29, r.y + 5))
-                tags = []
-                if len(slots) > 0 and slots[0] == key:
-                    tags.append("СЛОТ 1")
-                if len(slots) > 1 and slots[1] == key:
-                    tags.append("СЛОТ 2")
-                if tags:
-                    draw_text(s, " · ".join(tags), 12, GREEN, (r.right - 12, r.y + 7), anchor="topright")
-            else:
-                s.blit(get_icon_surface("skin_" + key, (255, 130, 200), 18), rp(r.x + 5, r.y + 5))
-                sname = {"default": "Базовый", "red": "«Алый страж»",
-                         "emerald": "«Изумруд»", "gold": "«Золотой»"}.get(key, key)
-                draw_text(s, sname, 15, WHITE if sel else (208, 216, 232), (r.x + 29, r.y + 5))
-                if prof.get("skin", "default") == key:
-                    draw_text(s, "НАДЕТО", 12, GREEN, (r.right - 12, r.y + 7), anchor="topright")
-            y += 30
+    def _draw_char_ship(self, s, cx, cy):
+        """Псевдо-3D модель персонажа в активном скине: сдвиг и наклон к курсору."""
+        t = self.char_bob
+        prof = self.profile or {}
+        pal = SKINS.get(prof.get("skin", "default"), SKINS["default"])
+        st = pg._ss_render
+        sc = max(1.0, st.scale)
+        Z = 2.3   # крупная модель в центре экрана
+        base_w, base_h = 150, 175
+        bw, bh = int(round(base_w * sc * Z)), int(round(base_h * sc * Z))
+        surf = self.char_ship_surf
+        if surf is None or surf.get_size() != (bw, bh):
+            surf = pg.Surface((bw, bh), pg.SRCALPHA)
+            self.char_ship_surf = surf
+        surf.fill((0, 0, 0, 0))
+        old = (st.scale, st.ox, st.oy)
+        st.scale, st.ox, st.oy = sc * Z, 0.0, 0.0
+        try:
+            slots = prof.get("weapon_slots") or [W_START, None]
+            wk_ship = slots[self.char_slot] if 0 <= self.char_slot < len(slots) else None
+            if wk_ship not in WEAPONS:
+                wk_ship = None
+            draw_player_ship(surf, 75, 88, t, False, pal, wk_ship)
+        finally:
+            st.scale, st.ox, st.oy = old
+        hover = self.char_ship_hover
+        zoom = 1.05 if hover else 1.0
+        yaw_c = max(0.35, abs(math.cos(self.char_yaw)))
+        w2 = max(24, int(round(bw * zoom * yaw_c)))
+        h2 = int(round(bh * zoom))
+        scaled = pg.transform.smoothscale(surf, (w2, h2))
+        rotated = pg.transform.rotate(scaled, math.degrees(self.char_pitch))
+        # светотень от курсора: умножаем яркость только видимых пикселей корабля
+        # (BLEND_RGBA_MULT не трогает альфу и не подкрашивает прозрачный фон)
+        light = clamp((self.mouse_pos[0] - cx) / 185.0, -1.0, 1.0) if hover else 0.0
+        if abs(light) > 0.05:
+            w_, h_ = rotated.get_size()
+            key = (w_, h_, light > 0)
+            grad = self._shade_cache.get(key)
+            if grad is None:
+                if len(self._shade_cache) > 48:
+                    self._shade_cache.clear()
+                grad = pg.Surface((w_, h_), pg.SRCALPHA)
+                for x in range(w_):
+                    k = x / max(1, w_ - 1)
+                    dark = (1 - k) if light > 0 else k   # затемнение к противоположной от курсора стороне
+                    v = int(255 - 70 * dark)
+                    grad.fill((v, v, v, 255), (x, 0, 1, h_))
+                self._shade_cache[key] = grad
+            rotated.blit(grad, (0, 0), special_flags=pg.BLEND_RGBA_MULT)
+        # тень на подиуме
+        pg.draw.ellipse(s, (4, 7, 16), (cx - 56, cy + 86, 112, 18))
+        # сам корабль: позиция в логических координатах, блит — в пикселях экрана
+        px, py = self.char_ship_pos
+        bob = math.sin(t * 1.8) * 3.0
+        sx = cx + px
+        sy = cy + py + bob
+        s.blit(rotated, rotated.get_rect(center=rp(sx, sy)))
+        if hover:
+            pg.draw.circle(s, (70, 130, 220), (int(round(sx)), int(round(sy))), 100, 1)
 
-        # --- заготовка под характеристики ---
-        panel = pg.Rect(15, y + 6, WIDTH - 30, 40)
-        pg.draw.rect(s, (12, 18, 38), panel, border_radius=10)
-        pg.draw.rect(s, (56, 72, 108), panel, 1, border_radius=10)
-        draw_text(s, "ХАРАКТЕРИСТИКИ И ДРУГИЕ ПРИМОЧКИ", 12, (140, 155, 185), (panel.x + 12, panel.y + 6))
-        draw_text(s, "скоро здесь появятся...", 12, (110, 120, 145), (panel.x + 12, panel.y + 22))
-
-        draw_text(s, "↑ ↓ — выбор    ← → — слот    ENTER — установить / надеть    ESC — назад",
-                  12, (140, 150, 175), (WIDTH // 2, 738), anchor="center")
+    def _update_char_ship(self, dt):
+        """Дрифт наклона/позиции модели к положению мыши (или к холостым инерциям)."""
+        t = self.char_bob
+        cx = WIDTH // 2
+        cy = 286
+        if self.char_ship_hover:
+            mx, my = self.mouse_pos
+            target_yaw = clamp((mx - cx) / 200.0, -1.0, 1.0) * 0.85
+            target_pitch = clamp((my - cy) / 200.0, -1.0, 1.0) * 0.5
+            target_x = clamp((mx - cx) * 0.22, -34.0, 34.0)
+            target_y = clamp((my - cy) * 0.14, -24.0, 24.0)
+        else:
+            target_yaw = math.sin(t * 0.9) * 0.20
+            target_pitch = math.sin(t * 0.65 + 1.3) * 0.09
+            target_x = 0.0
+            target_y = 0.0
+        k = 1.0 - math.exp(-dt * 8.0)
+        self.char_yaw += (target_yaw - self.char_yaw) * k
+        self.char_pitch += (target_pitch - self.char_pitch) * k
+        px, py = self.char_ship_pos
+        self.char_ship_pos = (px + (target_x - px) * k, py + (target_y - py) * k)
 
     def draw_confirm_exit(self):
         s = self.screen
@@ -7633,65 +10328,191 @@ class Game:
             draw_text(s, label, 19, WHITE if sel else (180, 192, 218), r.center, anchor="center")
         draw_text(s, "← → — выбор      ENTER — подтвердить      ESC — отмена", 13, (140, 150, 175), (WIDTH // 2, 464), anchor="center")
 
-    # --- прокрутка списка магазина ---
-    SHOP_VIEW_TOP = 74
-    SHOP_VIEW_BOTTOM = 662
-    SHOP_ROW_H = 30
-    SHOP_HEAD_H = 18
+    # --- магазин: вкладки разделов и сетка карточек ---
+    SHOP_W = CORE_W              # магазин рисуется в колонке меню 540 (draw_in_column)
+    SHOP_TABS_Y = 48
+    SHOP_TABS_H = 30
+    SHOP_GRID_TOP = 118
+    SHOP_GRID_BOTTOM = 700
+    SHOP_CARD_H = 116
+    SHOP_CARD_GAP = 10
+    SHOP_COL_GAP = 12
+    SHOP_COLS = 3
+    SHOP_MARGIN = 18
 
-    def _shop_layout(self):
-        """Позиции строк/заголовков в полном списке: [(kind, idx_or_cat, y), ...]."""
+    def _shop_metrics(self):
+        """(margin, cols, col_gap, card_w, card_h) сетки карточек (адаптивно под поле и раздел)."""
+        sw = self.SHOP_W
+        cols = 4 if sw >= 1180 else (3 if sw >= 760 else 2)
+        card_w = (sw - self.SHOP_MARGIN * 2 - (cols - 1) * self.SHOP_COL_GAP) // cols
+        card_h = self.SHOP_CARD_H
+        n = len(self._shop_cat_indices(getattr(self, "shop_cat", SHOP_TAB_ORDER[0])))
+        rows = max(1, (n + cols - 1) // cols) if n else 1
+        view_h = self.SHOP_GRID_BOTTOM - self.SHOP_GRID_TOP
+        need = rows * card_h + (rows - 1) * self.SHOP_CARD_GAP
+        if need > view_h:
+            card_h = max(56, (view_h - (rows - 1) * self.SHOP_CARD_GAP) // rows)
+        return self.SHOP_MARGIN, cols, self.SHOP_COL_GAP, card_w, card_h
+
+    def _shop_tabs_layout(self):
+        """Раскладка вкладок по строкам: (rows, fs, gap), rows — список строк из (cat, name, cnt, w)."""
+        cats = [t for t in SHOP_TAB_ORDER if self._shop_cat_indices(t)]
+        gap = 6
+        avail = self.SHOP_W - 24
+        best = None
+        pad = 10
+        for fs in (11, 10, 9):
+            font = get_font(fs)
+            # draw_text рисует текст жирным — счётчик меряем тем же жирным шрифтом
+            small = get_font(max(8, fs - 2))
+            items = []
+            for c in cats:
+                name = SHOP_TABS[c]["name"]
+                idxs = self._shop_cat_indices(c)
+                done = sum(1 for i in idxs
+                           if self._shop_item_level(SHOP[i]) >= SHOP[i]["max"])
+                cnt = f"{done}/{len(idxs)}"
+                w = pad + font.size(name)[0] + 10 + small.size(cnt)[0] + pad + 2
+                items.append((c, name, cnt, w))
+            total = sum(it[3] for it in items) + gap * max(0, len(items) - 1)
+            if total <= avail:
+                return [items], fs, gap
+            rows, cur, cur_w = [], [], 0
+            for it in items:
+                add = it[3] + (gap if cur else 0)
+                if cur and cur_w + add > avail:
+                    rows.append(cur)
+                    cur, cur_w = [it], it[3]
+                else:
+                    cur.append(it)
+                    cur_w += add
+            if cur:
+                rows.append(cur)
+            if best is None or len(rows) < len(best[0]):
+                best = (rows, fs, gap)
+        return best
+
+    def _shop_update_layout(self):
+        """Пересчитывает высоту вкладок и верх сетки под текущую ширину поля."""
+        rows, fs, gap = self._shop_tabs_layout()
+        self._shop_tabs_geom = (rows, fs, gap)
+        y = self.SHOP_TABS_Y
+        row_h = self.SHOP_TABS_H
+        bottom = y + len(rows) * row_h + (len(rows) - 1) * 4
+        self.SHOP_GRID_TOP = max(118, bottom + 10)
+        return rows, fs, gap, bottom
+
+    def _shop_cat_indices(self, tab):
+        cats = SHOP_TABS.get(tab, {}).get("cats", ())
+        return [i for i, it in enumerate(SHOP) if it.get("cat") in cats]
+
+    def _shop_sync(self):
+        """Раздел следует за выбранным товаром (если индекс задан извне)."""
+        if not (0 <= self.shop_index < len(SHOP)):
+            self.shop_index = 0
+        if self.shop_cat not in SHOP_TABS:
+            self.shop_cat = SHOP_TAB_ORDER[0]
+        tab = shop_item_tab(SHOP[self.shop_index])
+        if tab != self.shop_cat:
+            self.shop_cat = tab
+            self.shop_scroll = 0
+
+    def shop_set_cat(self, cat, keep_idx=None):
+        """Переключить раздел магазина (выбор запоминается для каждого раздела)."""
+        if cat not in SHOP_TABS:
+            return
+        if (0 <= self.shop_index < len(SHOP)
+                and shop_item_tab(SHOP[self.shop_index]) == self.shop_cat):
+            self.shop_cat_memory[self.shop_cat] = self.shop_index
+        items = self._shop_cat_indices(cat)
+        if not items:
+            return
+        self.shop_cat = cat
+        if keep_idx in items:
+            target = keep_idx
+        else:
+            target = self.shop_cat_memory.get(cat)
+            if target not in items:
+                target = items[0]
+        self.shop_index = target
+        self.shop_scroll = 0
+        self.shop_hover = -1
+        self.shop_preview_rect = None
+        self.notify_hover(("shop", target))
+
+    def shop_cycle_cat(self, step):
+        tabs = [t for t in SHOP_TAB_ORDER if self._shop_cat_indices(t)]
+        if not tabs:
+            return
+        cur = self.shop_cat if self.shop_cat in tabs else tabs[0]
+        self.shop_set_cat(tabs[(tabs.index(cur) + step) % len(tabs)])
+
+    def shop_select(self, idx):
+        if not (0 <= idx < len(SHOP)):
+            return
+        tab = shop_item_tab(SHOP[idx])
+        if tab != self.shop_cat:
+            self.shop_set_cat(tab, keep_idx=idx)
+            return
+        if idx != self.shop_index:
+            self.shop_index = idx
+            self.shop_hover = -1
+            self.notify_hover(("shop", idx))
+
+    def _shop_grid_layout(self):
+        """[(idx, x, y_abs, (x, y_abs, w, h))] карточек активного раздела (без прокрутки)."""
+        self._shop_sync()
+        self._shop_update_layout()
+        margin, cols, gap, card_w, card_h = self._shop_metrics()
         out = []
-        y = self.SHOP_VIEW_TOP
-        last_cat = None
-        for idx, item in enumerate(SHOP):
-            cat = item["cat"]
-            if cat != last_cat:
-                last_cat = cat
-                out.append(("head", cat, y))
-                y += self.SHOP_HEAD_H
-            out.append(("row", idx, y))
-            y += self.SHOP_ROW_H
+        for pos, idx in enumerate(self._shop_cat_indices(self.shop_cat)):
+            row, col = divmod(pos, cols)
+            x = margin + col * (card_w + gap)
+            y = self.SHOP_GRID_TOP + row * (card_h + self.SHOP_CARD_GAP)
+            out.append((idx, x, y, (x, y, card_w, card_h)))
         return out
 
     def _shop_ensure_visible(self):
-        """Держит выбранную строку в видимой области списка."""
-        items = self._shop_layout()
-        view_h = self.SHOP_VIEW_BOTTOM - self.SHOP_VIEW_TOP
-        total_h = items[-1][2] + self.SHOP_ROW_H - self.SHOP_VIEW_TOP if items else 0
+        """Держит выбранную карточку в видимой области сетки."""
+        self._shop_sync()
+        layout = self._shop_grid_layout()
+        view_h = self.SHOP_GRID_BOTTOM - self.SHOP_GRID_TOP
+        if not layout:
+            self.shop_scroll = 0
+            return
+        total_h = max(y + r[3] for _i, _x, y, r in layout) - self.SHOP_GRID_TOP
         if total_h <= view_h:
             self.shop_scroll = 0
             return
-        row_y = None
-        head_y = None
-        for i, (kind, idx, y) in enumerate(items):
-            if kind == "row" and idx == self.shop_index:
-                row_y = y - self.SHOP_VIEW_TOP
-                if i > 0 and items[i - 1][0] == "head":
-                    head_y = items[i - 1][2] - self.SHOP_VIEW_TOP
+        sel_y = None
+        sel_h = self.SHOP_CARD_H
+        for idx, _x, y, r in layout:
+            if idx == self.shop_index:
+                sel_y = y - self.SHOP_GRID_TOP
+                sel_h = r[3]
                 break
-        if row_y is None:
-            row_y = 0
+        if sel_y is None:
+            sel_y = 0
         max_scroll = max(0, total_h - view_h)
-        top_target = head_y if head_y is not None else row_y
-        if top_target < self.shop_scroll:
-            self.shop_scroll = top_target
-        elif row_y + self.SHOP_ROW_H > self.shop_scroll + view_h:
-            self.shop_scroll = row_y + self.SHOP_ROW_H - view_h
+        if sel_y < self.shop_scroll:
+            self.shop_scroll = sel_y
+        elif sel_y + sel_h > self.shop_scroll + view_h:
+            self.shop_scroll = sel_y + sel_h - view_h
         self.shop_scroll = max(0, min(self.shop_scroll, max_scroll))
 
     def _shop_scroll_range(self):
-        """(view_h, total_h, max_scroll) списка магазина."""
-        items = self._shop_layout()
-        view_h = self.SHOP_VIEW_BOTTOM - self.SHOP_VIEW_TOP
-        total_h = (items[-1][2] + self.SHOP_ROW_H - self.SHOP_VIEW_TOP) if items else 0
+        """(view_h, total_h, max_scroll) сетки карточек активного раздела."""
+        self._shop_sync()
+        layout = self._shop_grid_layout()
+        view_h = self.SHOP_GRID_BOTTOM - self.SHOP_GRID_TOP
+        total_h = (max(y + r[3] for _i, _x, y, r in layout) - self.SHOP_GRID_TOP) if layout else 0
         return view_h, total_h, max(0, total_h - view_h)
 
     def shop_scroll_by(self, delta):
-        """Прокрутить список магазина на delta px (колесо мыши, геймпад).
+        """Прокрутить сетку карточек на delta px (колесо мыши).
 
-        Если выбранная строка уехала за видимую область, выбор переходит
-        на ближайшую полностью видимую строку.
+        Если выбранная карточка уехала за видимую область, выбор переходит
+        на ближайшую полностью видимую карточку того же раздела.
         """
         view_h, total_h, max_scroll = self._shop_scroll_range()
         if max_scroll <= 0:
@@ -7701,127 +10522,381 @@ class Game:
         new = max(0, min(max_scroll, int(round(old + delta))))
         self.shop_scroll = new
         if new != old:
-            top_abs = self.SHOP_VIEW_TOP + new
+            top_abs = self.SHOP_GRID_TOP + new
             bot_abs = top_abs + view_h
-            vis = [(idx, y) for kind, idx, y in self._shop_layout()
-                   if kind == "row" and y >= top_abs and y + self.SHOP_ROW_H <= bot_abs]
+            layout = self._shop_grid_layout()
+            vis = [(idx, y) for idx, _x, y, r in layout
+                   if y >= top_abs and y + r[3] <= bot_abs]
             if vis and not any(idx == self.shop_index for idx, _ in vis):
-                self.shop_index = min(vis, key=lambda t: abs(t[0] - self.shop_index))[0]
+                pos_of = {idx: k for k, (idx, _x, _y, _r) in enumerate(layout)}
+                cur_pos = pos_of.get(self.shop_index, 0)
+                best = min((idx for idx, _ in vis), key=lambda i: abs(pos_of[i] - cur_pos))
+                self.shop_index = best
                 self.notify_hover(("shop", self.shop_index))
         return new != old
+
+    def _shop_item_level(self, item):
+        prof = self.profile or {}
+        if item.get("weapon"):
+            return 1 if (prof.get("weapons") or {}).get(item["weapon"]) else 0
+        return (prof.get("shop") or {}).get(item["key"], 0)
+
+    def _shop_item_status(self, item):
+        """('buy', цена) или ('owned'|'equipped'|'equip'|'view_on'|'view_off'|'max', 0)."""
+        prof = self.profile or {}
+        lvl = self._shop_item_level(item)
+        if item.get("weapon"):
+            return ("owned", 0) if lvl else ("buy", item["prices"][0])
+        if item.get("skin"):
+            if lvl == 0:
+                return ("buy", item["prices"][0])
+            return ("equipped", 0) if prof.get("skin") == item["skin"] else ("equip", 0)
+        if item.get("map"):
+            if lvl == 0:
+                return ("buy", item["prices"][0])
+            return ("map_on", 0) if prof.get("map") == item["map"] else ("map_off", 0)
+        if item.get("view"):
+            if lvl == 0:
+                return ("buy", item["prices"][0])
+            return ("view_on", 0) if self.view_mode() == "25d" else ("view_off", 0)
+        if lvl >= item["max"]:
+            return ("max", 0)
+        return ("buy", item["prices"][min(lvl, len(item["prices"]) - 1)])
+
+    def _shop_status_label(self, item, kind):
+        if kind == "owned":
+            return "КУПЛЕНО", GREEN
+        if kind == "equip":
+            return "НАДЕТЬ", CYAN
+        if kind == "equipped":
+            return "НАДЕТО", GREEN
+        if kind == "map_on":
+            return "АКТИВНА", GREEN
+        if kind == "map_off":
+            return "ВЫБРАТЬ", CYAN
+        if kind == "view_on":
+            return "ВКЛЮЧЕНО", GREEN
+        if kind == "view_off":
+            return "ВКЛЮЧИТЬ", CYAN
+        if kind == "max":
+            return ("КУПЛЕНО" if item["max"] == 1 else "МАКС"), GREEN
+        return "", WHITE
+
+    def _shop_kind_label(self, item):
+        if item.get("weapon"):
+            return "ОРУЖИЕ"
+        if item.get("skin"):
+            return "СКИН"
+        if item.get("map"):
+            return "КАРТА"
+        if item.get("view"):
+            return "ВИД БОЯ"
+        cat = item.get("cat")
+        if cat == "legendary":
+            return "СПОСОБНОСТЬ"
+        if cat == "interactive":
+            return "МАЯК И ПОРТАЛ"
+        if cat == "asteroid":
+            return "АСТЕРОИД"
+        return "УЛУЧШЕНИЕ"
+
+    def _shop_draw_tabs(self, s):
+        """Вкладки разделов с прогрессом покупок (кликабельны, Q/E/TAB листают)."""
+        self.shop_tab_rects = []
+        rows, fs, gap, _bottom = self._shop_update_layout()
+        if not rows:
+            return
+        mx, my = self.mouse_pos if self.mouse_pos else (-1, -1)
+        y = self.SHOP_TABS_Y
+        h = self.SHOP_TABS_H
+        for row in rows:
+            row_w = sum(it[3] for it in row) + gap * max(0, len(row) - 1)
+            x0 = max(12, (self.SHOP_W - row_w) // 2)
+            for c, name, cnt, w in row:
+                r = pg.Rect(x0, y, w, h)
+                self.shop_tab_rects.append((c, r))
+                active = (c == self.shop_cat)
+                hov = r.collidepoint(mx, my)
+                col = SHOP_TABS[c]["color"]
+                if active:
+                    pg.draw.rect(s, tuple(int(v * 0.30) for v in col), r, border_radius=8)
+                    pg.draw.rect(s, col, r, 2, border_radius=8)
+                else:
+                    pg.draw.rect(s, (26, 42, 78) if hov else (11, 18, 38), r, border_radius=8)
+                    pg.draw.rect(s, col if hov else (42, 58, 96), r, 1, border_radius=8)
+                ncol = WHITE if active else ((215, 224, 242) if hov else (165, 178, 206))
+                draw_text(s, name, fs, ncol, (r.x + 10, r.centery), anchor="midleft")
+                draw_text(s, cnt, max(8, fs - 2), col if active else (140, 154, 186),
+                          (r.right - 10, r.centery), anchor="midright")
+                x0 += w + gap
+            y += h + 4
+
+    def _shop_draw_card(self, s, idx, r, selected):
+        """Карточка товара в сетке: иконка, название, описание, уровни, цена/статус."""
+        item = SHOP[idx]
+        col = SHOP_CATS[item["cat"]]["color"]
+        prof = self.profile or {}
+        lvl = self._shop_item_level(item)
+        hovered = (idx == self.shop_hover)
+        rr = r.move(0, -2) if (hovered and not selected) else r
+        # тень и «толщина» плиты
+        pg.draw.rect(s, (3, 6, 14), rr.move(4, 6), border_radius=12)
+        pg.draw.rect(s, (8, 13, 28), rr.move(0, 3), border_radius=12)
+        face = (22, 38, 72) if selected else ((17, 28, 54) if hovered else (11, 19, 40))
+        pg.draw.rect(s, face, rr, border_radius=12)
+        pg.draw.rect(s, col if (selected or hovered) else (42, 62, 104), rr,
+                     2 if (selected or hovered) else 1, border_radius=12)
+        pg.draw.line(s, (72, 108, 170) if (selected or hovered) else (42, 62, 100),
+                     (rr.x + 14, rr.y + 2), (rr.right - 14, rr.y + 2), 1)
+        if lvl >= item["max"]:
+            pg.draw.rect(s, tuple(int(v * 0.55) for v in GREEN),
+                         (rr.x + 16, rr.y + 5, rr.width - 32, 2), border_radius=1)
+        compact = (rr.height < 92)
+        # иконка в рамке
+        isz_box = 44 if compact else 62
+        ib = pg.Rect(rr.x + 10, rr.y + (rr.height - isz_box) // 2, isz_box, isz_box)
+        pg.draw.rect(s, (18, 30, 58) if not (selected or hovered) else (30, 52, 98),
+                     ib, border_radius=10)
+        pg.draw.rect(s, col, ib, 1, border_radius=10)
+        ic = get_icon_surface(item["key"], col, 26 if compact else 36)
+        s.blit(ic, ic.get_rect(center=rp(ib.centerx, ib.centery)))
+        # название и описание
+        tx = ib.right + 10
+        tw = rr.right - tx - 12
+        if compact:
+            draw_fit_text(s, item["name"], 13, WHITE if (selected or hovered) else (214, 222, 238),
+                          (tx, rr.y + 8), tw)
+        else:
+            tsize = 15 if tw >= 180 else 13
+            draw_fit_text(s, item["name"], tsize, WHITE if (selected or hovered) else (214, 222, 238),
+                          (tx, rr.y + 9), tw)
+            df = get_font(10, False)
+            all_lines = wrap_text(item["desc"], df, tw - 6)
+            lines = all_lines[:2]
+            if len(all_lines) > 2 and lines:
+                lines[1] = lines[1].rstrip() + "…"
+            sc = pg._ss_render.scale
+            dfs = get_font(max(8, int(round(10 * sc))), False)
+            ly = rr.y + 34
+            for ln in lines:
+                img = dfs.render(ln, True, (165, 176, 200))
+                s.blit(img, img.get_rect(topleft=rp(tx, ly)))
+                ly += 13
+        # нижняя строка: прогресс уровней слева, статус/цена справа
+        by = rr.bottom - (24 if compact else 27)
+        if item["max"] > 1:
+            avail = max(40, tw - 64)
+            seg_w = int(clamp((avail - 24) / float(item["max"]) - 3, 5, 14))
+            for k in range(item["max"]):
+                seg = pg.Rect(tx + k * (seg_w + 3), by + 6, seg_w, 6)
+                pg.draw.rect(s, col if k < lvl else (28, 40, 70), seg, border_radius=3)
+                if k < lvl:
+                    pg.draw.rect(s, WHITE, (seg.x + 1, seg.y + 1, max(1, seg.width - 2), 1))
+            prog_x = tx + item["max"] * (seg_w + 3) + 2
+            if prog_x + 28 <= tx + avail:
+                draw_text(s, f"{lvl}/{item['max']}", 11, (170, 182, 208),
+                          (prog_x, by + 9), anchor="midleft")
+        else:
+            draw_text(s, self._shop_kind_label(item), 10, (120, 134, 164), (tx, by + 7))
+        kind, val = self._shop_item_status(item)
+        if kind == "buy":
+            self.draw_shop_price(s, val, pg.Rect(rr.x, by - 1, rr.width, 26), prof)
+        else:
+            label, scol = self._shop_status_label(item, kind)
+            draw_text(s, label, 13, scol, (rr.right - 12, by + 6), anchor="topright")
+
+    def _shop_model_base(self, skin, wk):
+        """Кэш крупной модели корабля для превью (форма и раскраска скина, пушка на форте)."""
+        st = pg._ss_render
+        sc = max(1.0, st.scale)
+        key = (skin, wk, round(sc, 2))
+        surf = self.shop_model_cache.get(key)
+        if surf is not None:
+            return surf
+        if len(self.shop_model_cache) > 48:
+            self.shop_model_cache.clear()
+        Z = 1.55
+        cw, ch = 120, 124
+        bw, bh = int(round(cw * sc * Z)), int(round(ch * sc * Z))
+        base = pg.Surface((bw, bh), pg.SRCALPHA)
+        old = (st.scale, st.ox, st.oy)
+        st.scale, st.ox, st.oy = sc * Z, 0.0, 0.0
+        try:
+            draw_player_ship(base, cw // 2, 62, 0.6, False, SKINS.get(skin, SKINS["default"]), wk)
+        finally:
+            st.scale, st.ox, st.oy = old
+        self.shop_model_cache[key] = base
+        return base
+
+    def draw_shop_preview(self, s, item, card):
+        """Компактное окно-превью: модель товара (как корабль в «Персонаже») и краткое описание."""
+        cat = item["cat"]
+        col = SHOP_CATS[cat]["color"]
+        ww, wh = 196, 188
+        sw = self.SHOP_W
+        x = card.right + 10
+        if x + ww > sw - 8:
+            x = card.x - 10 - ww
+        if x < 8:
+            x = sw - ww - 8
+        y = max(8, min(card.y - 10, HEIGHT - wh - 34))
+        win = pg.Rect(x, y, ww, wh)
+        self.shop_preview_rect = win
+        # окно в родном стиле: тень, «толщина», рамка и компактная шапка
+        pg.draw.rect(s, (3, 6, 14), win.move(4, 5), border_radius=10)
+        pg.draw.rect(s, (8, 13, 28), win.move(0, 2), border_radius=10)
+        pg.draw.rect(s, (12, 20, 42), win, border_radius=10)
+        pg.draw.rect(s, col, win, 2, border_radius=10)
+        pg.draw.rect(s, tuple(int(v * 0.28) for v in col),
+                     (win.x + 2, win.y + 2, win.width - 4, 22), border_radius=8)
+        draw_fit_text(s, item["name"], 12, WHITE, (win.centerx, win.y + 12), win.width - 16, anchor="center")
+        pg.draw.line(s, tuple(int(v * 0.55) for v in col),
+                     (win.x + 10, win.y + 24), (win.right - 10, win.y + 24), 1)
+        # компактная сцена модели
+        area = pg.Rect(win.x + 6, win.y + 26, win.width - 12, 102)
+        cx, cy = area.centerx, area.centery
+        t = self.shop_time
+        mx, my = self.mouse_pos if self.mouse_pos else (cx, cy)
+        dxm = clamp((mx - cx) / 100.0, -1.0, 1.0)
+        if item.get("map"):
+            # товар-карта: показываем саму сцену карты в миниатюре
+            scn = area.inflate(-2, -8)
+            draw_map_preview(s, scn, item["map"], t)
+            pg.draw.rect(s, tuple(int(v * 0.6) for v in col), scn, 1, border_radius=6)
+        else:
+            glow = _glow_surface(40 + int(3 * math.sin(t * 2.0)), col, 34, 58)
+            s.blit(glow, glow.get_rect(center=rp(cx, cy - 2)))
+            base_y = area.bottom - 12
+            pg.draw.ellipse(s, (8, 14, 30), (cx - 44, base_y - 8, 88, 16))
+            pg.draw.ellipse(s, (28, 46, 86), (cx - 44, base_y - 8, 88, 16), 1)
+            pg.draw.ellipse(s, (20, 34, 66), (cx - 29, base_y - 5, 58, 10), 1)
+            for k in range(6):
+                ang = k * math.pi / 3.0 + t * 0.3
+                x0 = cx + math.cos(ang) * 17
+                y0 = base_y + math.sin(ang) * 3
+                x1 = cx + math.cos(ang) * 40
+                y1 = base_y + math.sin(ang) * 6
+                pg.draw.line(s, (24, 42, 80), (x0, y0), (x1, y1), 1)
+            pg.draw.ellipse(s, (4, 7, 16), (cx - 19, base_y - 2, 38, 7))
+            bob = math.sin(t * 2.2) * 3.0
+            if item.get("skin"):
+                prof = self.profile or {}
+                slots = prof.get("weapon_slots") or [W_START, None]
+                wk = next((w for w in slots if w in WEAPONS), W_START)
+                base = self._shop_model_base(item["skin"], wk)
+                w0, h0 = base.get_size()
+                zoom = 0.72 + 0.03 * math.sin(t * 1.4)
+                yaw_c = max(0.60, 1.0 - 0.30 * abs(dxm))
+                w2 = max(1, int(round(w0 * zoom * yaw_c)))
+                h2 = max(1, int(round(h0 * zoom)))
+                scaled = pg.transform.smoothscale(base, (w2, h2))
+                rotated = pg.transform.rotate(scaled, -dxm * 9.0)
+                s.blit(rotated, rotated.get_rect(center=rp(cx + dxm * 5.0, cy - 10 + bob)))
+            elif item.get("weapon"):
+                wk = item["weapon"]
+                wcol = WEAPON_COLORS.get(WEAPONS[wk]["rarity"], col)
+                rot = pg.transform.rotate(get_icon_surface("w_" + wk, wcol, 76),
+                                          math.sin(t * 1.5) * 5.0 + dxm * 9.0)
+                s.blit(rot, rot.get_rect(center=rp(cx + dxm * 5.0, cy - 2 + bob)))
+            else:
+                ic = get_icon_surface(item["key"], col, 64)
+                zoom = 1.0 + 0.05 * math.sin(t * 2.0)
+                w2 = max(1, int(round(ic.get_width() * zoom)))
+                h2 = max(1, int(round(ic.get_height() * zoom)))
+                scaled = pg.transform.smoothscale(ic, (w2, h2))
+                rot = pg.transform.rotate(scaled, math.sin(t * 1.6) * 4.0 + dxm * 7.0)
+                s.blit(rot, rot.get_rect(center=rp(cx + dxm * 5.0, cy - 2 + bob)))
+        # небольшой текст с описанием товара (2 строки)
+        df = get_font(9, False)
+        all_lines = wrap_text(item["desc"], df, win.width - 20)
+        lines = all_lines[:2]
+        if len(all_lines) > 2 and lines:
+            lines[1] = lines[1].rstrip() + "…"
+        sc = pg._ss_render.scale
+        dfs = get_font(max(8, int(round(9 * sc))), False)
+        ly = win.y + 130
+        for ln in lines:
+            img = dfs.render(ln, True, (178, 188, 210))
+            s.blit(img, img.get_rect(topleft=rp(win.x + 10, ly)))
+            ly += 11
+        # нижняя строка: тип товара и статус/цена
+        foot_y = win.bottom - 27
+        pg.draw.line(s, (36, 52, 90), (win.x + 10, foot_y - 4), (win.right - 10, foot_y - 4), 1)
+        draw_text(s, self._shop_kind_label(item), 9, (130, 144, 172), (win.x + 10, foot_y + 3))
+        kind, val = self._shop_item_status(item)
+        if kind == "buy":
+            afford = (self.profile or {}).get("coins", 0) >= val
+            pcol = (255, 214, 80) if afford else (215, 100, 92)
+            rt = draw_text(s, str(val), 12, pcol, (win.right - 22, foot_y), anchor="topright")
+            ccx, ccy = lx_of(rt.right) + 8, ly_of(rt.centery) + 1
+            pg.draw.circle(s, (122, 86, 12), (ccx, ccy), 5)
+            pg.draw.circle(s, (255, 206, 60) if afford else (176, 100, 72), (ccx, ccy), 4)
+            pg.draw.circle(s, (255, 240, 170) if afford else (215, 165, 150), (ccx - 1, ccy - 1), 2)
+        else:
+            label, scol = self._shop_status_label(item, kind)
+            draw_text(s, label, 12, scol, (win.right - 10, foot_y), anchor="topright")
 
     def draw_shop(self):
         s = self.screen
         prof = self.profile
         self.draw_back_button(s)
-        draw_glow_text(s, "МАГАЗИН", 30, WHITE, (WIDTH // 2, 32), (60, 110, 170))
+        sw = self.SHOP_W
+        draw_glow_text(s, "МАГАЗИН", 30, WHITE, (sw // 2, 24), (60, 110, 170))
 
         # баланс монет справа сверху
         bal = str(prof.get("coins", 0))
-        r = draw_text(s, bal, 20, (255, 214, 80), (WIDTH - 18, 20), anchor="topright")
+        r = draw_text(s, bal, 20, (255, 214, 80), (sw - 18, 14), anchor="topright")
         ccx, ccy = lx_of(r.left) - 16, ly_of(r.centery) + 1
         pg.draw.circle(s, (122, 86, 12), (ccx, ccy), 10)
         pg.draw.circle(s, (255, 206, 60), (ccx, ccy), 8)
         pg.draw.circle(s, (255, 240, 170), (ccx - 3, ccy - 3), 3)
 
-        if self.shop_msg_t > 0 and self.shop_msg:
-            draw_text(s, self.shop_msg, 14, self.shop_msg_col, (WIDTH // 2, 61), anchor="center")
-
+        # вкладки разделов и сетка карточек
+        self._shop_sync()
+        self._shop_draw_tabs(s)
         self._shop_ensure_visible()
         scroll = self.shop_scroll
-        top, bottom = self.SHOP_VIEW_TOP, self.SHOP_VIEW_BOTTOM
+        top, bottom = self.SHOP_GRID_TOP, self.SHOP_GRID_BOTTOM
         self.shop_rects = []
-        row_idx = 0
-        for kind, ref, y_abs in self._shop_layout():
+        for idx, _x, y_abs, rect0 in self._shop_grid_layout():
             y = y_abs - scroll
-            if kind == "head":
-                ccol = SHOP_CATS[ref]["color"]
-                cat_name = SHOP_CATS[ref]["name"]
-                if y + self.SHOP_HEAD_H < top or y > bottom:
-                    continue
-                draw_text(s, cat_name, 12, ccol, (24, y))
-                lw = get_font(12).size(cat_name)[0]
-                pg.draw.line(s, tuple(int(c * 0.45) for c in ccol), (24 + lw + 12, y + 8), (WIDTH - 24, y + 8), 1)
+            card = pg.Rect(rect0[0], y, rect0[2], rect0[3])
+            if y < top or y + card.height > bottom:
                 continue
-            idx = ref
-            if y + self.SHOP_ROW_H < top or y > bottom:
-                continue
-            item = SHOP[idx]
-            cat = item["cat"]
-            ccol = SHOP_CATS[cat]["color"]
-            selected = (idx == self.shop_index)
-            row = pg.Rect(15, y, WIDTH - 30, 28)
-            self.shop_rects.append((idx, row))
-            if selected:
-                pg.draw.rect(s, (26, 40, 74), row, border_radius=7)
-                pg.draw.rect(s, ccol, row, 1, border_radius=7)
-            s.blit(get_icon_surface(item["key"], ccol, 18), rp(row.x + 5, row.y + 5))
-
-            lvl = prof["shop"].get(item["key"], 0)
-            if item.get("weapon"):
-                lvl = 1 if (prof.get("weapons") or {}).get(item["weapon"]) else 0
-            maxed = lvl >= item["max"]
-            draw_text(s, item["name"], 15, WHITE if selected else (208, 216, 232), (row.x + 29, row.y + 5))
-            if item["max"] > 1:
-                draw_text(s, f"{lvl}/{item['max']}", 13, (150, 160, 185), (row.x + 372, row.y + 6), anchor="topright")
-
-            if item.get("weapon"):
-                if lvl:
-                    draw_text(s, "КУПЛЕНО", 14, GREEN, (row.right - 12, row.y + 5), anchor="topright")
-                else:
-                    self.draw_shop_price(s, item["prices"][0], row, prof)
-            elif item.get("skin"):
-                if lvl == 0:
-                    self.draw_shop_price(s, item["prices"][0], row, prof)
-                elif prof.get("skin") == item["skin"]:
-                    draw_text(s, "НАДЕТО", 14, GREEN, (row.right - 12, row.y + 5), anchor="topright")
-                else:
-                    draw_text(s, "НАДЕТЬ", 14, CYAN, (row.right - 12, row.y + 5), anchor="topright")
-            elif item.get("view"):
-                if lvl == 0:
-                    self.draw_shop_price(s, item["prices"][0], row, prof)
-                elif self.view_mode() == "25d":
-                    draw_text(s, "ВКЛЮЧЕНО", 14, GREEN, (row.right - 12, row.y + 5), anchor="topright")
-                else:
-                    draw_text(s, "ВКЛЮЧИТЬ", 14, CYAN, (row.right - 12, row.y + 5), anchor="topright")
-            elif maxed:
-                draw_text(s, "МАКС" if item["max"] > 1 else "КУПЛЕНО", 14, GREEN, (row.right - 12, row.y + 5), anchor="topright")
-            else:
-                self.draw_shop_price(s, item["prices"][lvl], row, prof)
-            row_idx += 1
+            self.shop_rects.append((idx, card))
+            self._shop_draw_card(s, idx, card, idx == self.shop_index)
 
         # прокрутка: мини-полоса справа
-        items = self._shop_layout()
-        total_h = (items[-1][2] + self.SHOP_ROW_H - self.SHOP_VIEW_TOP) if items else 0
-        view_h = bottom - top
-        if total_h > view_h:
-            bar_x = WIDTH - 9
+        view_h, total_h, max_scroll = self._shop_scroll_range()
+        if max_scroll > 0:
+            bar_x = sw - 8
             pg.draw.rect(s, (22, 30, 52), (bar_x, top, 3, view_h), border_radius=2)
-            th = max(18, int(view_h * view_h / total_h))
-            ty = top + int((view_h - th) * scroll / max(1, total_h - view_h))
+            th = max(18, int(view_h * view_h / max(1, total_h)))
+            ty = top + int((view_h - th) * scroll / max_scroll)
             pg.draw.rect(s, (120, 150, 200), (bar_x, ty, 3, th), border_radius=2)
 
-        # описание выбранного товара
-        panel = pg.Rect(15, 672, WIDTH - 30, 44)
-        pg.draw.rect(s, (12, 18, 38), panel, border_radius=10)
-        pg.draw.rect(s, (56, 72, 108), panel, 1, border_radius=10)
-        if 0 <= self.shop_index < len(SHOP):
-            sel_item = SHOP[self.shop_index]
-            icon = get_icon_surface(sel_item["key"], SHOP_CATS[sel_item["cat"]]["color"], 24)
-            s.blit(icon, rp(panel.x + 12, panel.y + 10))
-            df = get_font(13, False)
-            tx0, tx1 = panel.x + 48, panel.right - 10
-            lines = wrap_text(sel_item["desc"], df, tx1 - tx0)[:2]
-            ly = panel.y + 6
-            sc = pg._ss_render.scale
-            dfs = get_font(max(8, int(round(13 * sc))), False)
-            for ln in lines:
-                img = dfs.render(ln, True, (205, 214, 232))
-                s.blit(img, img.get_rect(midtop=rp((tx0 + tx1) // 2, ly)))
-                ly += 16
+        # временное сообщение магазина (покупка, нехватка монет и т.п.)
+        if self.shop_msg_t > 0 and self.shop_msg:
+            mf = get_font(13)
+            tw_m = mf.size(self.shop_msg)[0]
+            box = pg.Rect(0, 0, min(sw - 20, tw_m + 28), 26)
+            box.centerx = sw // 2
+            box.y = 708
+            pg.draw.rect(s, (3, 6, 14), box.move(3, 4), border_radius=9)
+            pg.draw.rect(s, (14, 22, 44), box, border_radius=9)
+            pg.draw.rect(s, tuple(min(255, int(c * 0.65)) for c in self.shop_msg_col),
+                         box, 1, border_radius=9)
+            draw_text(s, self.shop_msg, 13, self.shop_msg_col, box.center, anchor="center")
 
-        draw_text(s, "↑↓ / колесо мыши — прокрутка   ENTER — купить / надеть   ESC — назад",
-                  14, (150, 160, 185), (WIDTH // 2, 738), anchor="center")
+        draw_text(s, "СТРЕЛКИ — выбор  ·  Q / E — разделы  ·  ENTER — купить  ·  ESC — назад",
+                  12, (150, 160, 185), (sw // 2, 742), anchor="center")
+
+        # всплывающее окно-превью при наведении мышью
+        self.shop_preview_rect = None
+        if 0 <= self.shop_hover < len(SHOP):
+            hcard = next((rr for i, rr in self.shop_rects if i == self.shop_hover), None)
+            if hcard is not None:
+                self.draw_shop_preview(s, SHOP[self.shop_hover], hcard)
 
     def draw_shop_price(self, s, price, row, prof):
         afford = prof.get("coins", 0) >= price
@@ -7904,7 +10979,11 @@ class Game:
         draw_text(s, wtxt, 13, wcol, (WIDTH - 16, y), anchor="bottomright")
         y -= 18
         # патроны: подпись и полоса слева от неё, по центру строки (не перекрывают текст)
-        if rel > 0:
+        if p.reservoir_t > 0.0:
+            frac_am = 1.0
+            am_col = (255, 205, 90)
+            am_lbl = "ПАТРОНЫ ∞"
+        elif rel > 0:
             rt = p.weapon_reload_time(wkey)
             frac_am = clamp(1.0 - rel / rt, 0.0, 1.0) if rt > 0 else 1.0
             am_col = (255, 190, 90)
@@ -7970,33 +11049,34 @@ class Game:
             draw_text(s, name, 30, col, (cxc, yb), anchor="center", alpha=alpha)
 
     def draw_ability_icons(self):
-        """Крупные значки активных способностей внизу по центру: готовность, КД и таймер действия."""
+        """Значки двух надетых способностей внизу по центру: готовность, КД и таймер действия."""
         s = self.screen
         p = self.player
-        if not (p.has_bomb or p.has_stasis):
+        slots = getattr(p, "ab_slots", None) or []
+        shown = []
+        for i in range(ABILITY_SLOTS):
+            kind = slots[i] if i < len(slots) else None
+            if kind in ABILITIES and getattr(p, "has_" + kind, False):
+                shown.append((i, kind))
+        if not shown:
             return
-        slots = []
-        if p.has_bomb:
-            slots.append(("bomb", p.bomb_cd))
-        if p.has_stasis:
-            slots.append(("stasis", p.stasis_cd))
         cy = HEIGHT - 38
-        n = len(slots)
-        for i, (kind, cd) in enumerate(slots):
-            cx = WIDTH / 2.0 + (i - (n - 1) / 2.0) * 78.0
-            self._draw_ability_badge(s, cx, cy, kind, p, cd)
+        n = len(shown)
+        for j, (slot_i, kind) in enumerate(shown):
+            cx = WIDTH / 2.0 + (j - (n - 1) / 2.0) * 78.0
+            self._draw_ability_badge(s, cx, cy, kind, p, getattr(p, kind + "_cd", 0.0), slot_i)
 
-    def _draw_ability_badge(self, s, cx, cy, kind, p, cd):
-        if kind == "bomb":
-            col, col_dim = (255, 215, 90), (120, 104, 60)
-            kb = self.bind_text("bomb")
-            active = False
-            active_frac = 0.0
-        else:
-            col, col_dim = (120, 225, 255), (70, 108, 130)
-            kb = self.bind_text("stasis")
-            active = p.stasis_t > 0.0
-            active_frac = clamp(p.stasis_t / self.STASIS_TIME, 0.0, 1.0) if active else 0.0
+    def _draw_ability_badge(self, s, cx, cy, kind, p, cd, slot_i=0):
+        info = ABILITIES[kind]
+        col, col_dim = info["col"], info["dim"]
+        kb = self.bind_text("bomb" if slot_i == 0 else "stasis")
+        active = False
+        active_frac = 0.0
+        if kind in ABILITY_ACTIVE:
+            field, dur = ABILITY_ACTIVE[kind]
+            tv = getattr(p, field, 0.0)
+            active = tv > 0.0
+            active_frac = clamp(tv / dur, 0.0, 1.0) if active else 0.0
         cd_max = self.MAX_ABILITY_CD[kind]
         ready = cd <= 0.0
         pul = 0.5 + 0.5 * math.sin(self.time * 5.0)
@@ -8004,7 +11084,7 @@ class Game:
         pg.draw.circle(s, (10, 16, 34), (cx, cy), R + 4)
         pg.draw.circle(s, (30, 44, 76), (cx, cy), R)
         if ready or active:
-            ring_col = col if ready else (205, 246, 255)
+            ring_col = col if ready else (235, 250, 255)
             pg.draw.circle(s, ring_col, (cx, cy), R + 1 + 2.0 * pul, 2)
         else:
             pg.draw.circle(s, col_dim, (cx, cy), R, 2)
@@ -8018,23 +11098,10 @@ class Game:
             pg.draw.arc(s, (225, 250, 255), rect, -math.pi / 2.0,
                         -math.pi / 2.0 + active_frac * math.tau, 3)
         if ready or active:
-            ic = col if ready else (212, 246, 255)
-            if kind == "bomb":
-                pts = []
-                for i in range(16):
-                    a = -math.pi / 2.0 + i * math.pi / 8.0
-                    rad = 12 if i % 2 == 0 else 5
-                    pts.append((cx + math.cos(a) * rad, cy + math.sin(a) * rad))
-                pg.draw.polygon(s, ic, pts)
-                pg.draw.circle(s, WHITE, (cx, cy), 3)
-            else:
-                for i in range(3):
-                    a = i * math.pi / 3.0 + math.pi / 6.0
-                    dx, dy = math.cos(a) * 11.0, math.sin(a) * 11.0
-                    pg.draw.line(s, ic, (cx - dx, cy - dy), (cx + dx, cy + dy), 2)
-                pg.draw.circle(s, WHITE, (cx, cy), 2)
+            ic = get_icon_surface(info["shop"], col, 24)
+            s.blit(ic, ic.get_rect(center=rp(cx, cy)))
         draw_text(s, kb, 10, (225, 232, 250) if (ready or active) else (150, 165, 195),
-                   (cx, cy + R + 4), anchor="midtop")
+                  (cx, cy + R + 4), anchor="midtop")
 
     def draw_ability_fx(self):
         """Вспышка активации и «ледовая» анимация действия «Стазиса» (поверх экрана)."""
@@ -8352,6 +11419,174 @@ class Game:
                 x2_ = p1[0] + math.cos(a + 0.4) * (rr + 10.0 + 4.0 * pul3)
                 y2_ = p1[1] + math.sin(a + 0.4) * (rr + 10.0 + 4.0 * pul3)
                 pg.draw.line(w, (235, 205, 255), (x1_, y1_), (x2_, y2_), 2)
+        # новые способности: двойники, купол «Панциря», кольца «Резервуара», кресты «Ремкомплекта»
+        self._draw_ability_world_fx(w, is25, proj)
+
+    def _get_dome_surface(self, rad_px, col=(120, 255, 195)):
+        """Полупрозрачный купол «Панциря»: кэш по радиусу в пикселях."""
+        cache = getattr(self, "_dome_cache", None)
+        if cache is None:
+            cache = self._dome_cache = {}
+        key = (int(rad_px), tuple(col))
+        surf = cache.get(key)
+        if surf is None:
+            if len(cache) > 10:
+                cache.clear()
+            size = max(6, int(rad_px) * 2)
+            surf = pg.Surface((size, size), pg.SRCALPHA)
+            st = pg._ss_render
+            old = (st.scale, st.ox, st.oy)
+            st.scale, st.ox, st.oy = 1.0, 0.0, 0.0
+            try:
+                c = size // 2
+                pg.draw.circle(surf, (*col, 22), (c, c), c)
+                pg.draw.circle(surf, (*col, 46), (c, c), c, 3)
+            finally:
+                st.scale, st.ox, st.oy = old
+            cache[key] = surf
+        return surf
+
+    def _draw_decoy_ship(self, w, d, point):
+        """Корабль-двойник (иллюзия или копия «Игры разума») на поле."""
+        p = self.player
+        if p is None:
+            return
+        skin = SKINS.get(p.skin, SKINS["default"])
+        k = max(1.0, float(getattr(self, "k", 1.0)))
+        px, py, f = point(d["x"], d["y"])
+        f = max(0.35, min(1.0, f))
+        base = getattr(self, "_decoy_surf", None)
+        bw, bh = max(1, int(round(84 * k))), max(1, int(round(88 * k)))
+        if base is None or base.get_size() != (bw, bh):
+            base = pg.Surface((bw, bh), pg.SRCALPHA)
+            self._decoy_surf = base
+        base.fill((0, 0, 0, 0))
+        st = pg._ss_render
+        old = (st.scale, st.ox, st.oy)
+        st.scale, st.ox, st.oy = k, 0.0, 0.0
+        try:
+            draw_player_ship(base, 42, 42, self.time, False, skin, p.weapon_key())
+        finally:
+            st.scale, st.ox, st.oy = old
+        fw, fh = max(1, int(round(84 * k * f))), max(1, int(round(88 * k * f)))
+        surf = pg.transform.smoothscale(base, (fw, fh))
+        ghost = d["kind"] == "illusion"
+        # тонируем только видимые пиксели корабля: умножение не трогает прозрачный фон
+        if d.get("flash", 0.0) > 0.0:
+            surf.fill((80, 80, 80, 0), special_flags=pg.BLEND_RGB_ADD)
+        elif ghost:
+            surf.fill((170, 215, 255, 255), special_flags=pg.BLEND_RGBA_MULT)
+        else:
+            surf.fill((212, 170, 255, 255), special_flags=pg.BLEND_RGBA_MULT)
+        if ghost:
+            alpha = int(150 + 60 * math.sin(self.time * 8.0 + d.get("phase", 0.0)))
+        else:
+            hp_frac = clamp(d.get("hp", 1.0) / max(1.0, d.get("max_hp", 1.0)), 0.0, 1.0)
+            alpha = int(110 + 116 * hp_frac)
+        if d["t"] < 0.7:
+            alpha = int(alpha * clamp(d["t"] / 0.7, 0.0, 1.0))
+        surf.set_alpha(max(0, min(255, alpha)))
+        w.blit(surf, (int(round((px - 42.0 * f) * k)), int(round((py - 42.0 * f) * k))))
+
+    def _draw_ability_world_fx(self, w, is25, proj):
+        """Анимации способностей: двойники, купол, кольца резервуара, кресты ремкомплекта."""
+        t = self.time
+        kk = max(1.0, float(getattr(self, "k", 1.0)))
+
+        def point(x, y):
+            if is25:
+                (qx, qy), s_ = proj(x, y)
+                return qx, qy, max(0.35, min(1.0, s_))
+            return x, y, 1.0
+
+        # --- копии корабля (иллюзии и «Игры разума») ---
+        for d in self.decoys:
+            self._draw_decoy_ship(w, d, point)
+            px, py, sf = point(d["x"], d["y"])
+            ghost = d["kind"] == "illusion"
+            col = (150, 205, 255) if ghost else (205, 140, 255)
+            pul = 0.5 + 0.5 * math.sin(t * 6.0 + d.get("phase", 0.0))
+            rr = (16.0 + 3.0 * pul) * sf
+            if is25:
+                pg.draw.ellipse(w, col, (px - rr, py + 10.0 * sf - rr * 0.55, rr * 2, rr * 1.1), 2)
+            else:
+                pg.draw.circle(w, col, (int(px), int(py + 10)), max(2, int(round(rr))), 2)
+            if (not ghost) and d.get("hp", 0.0) < d.get("max_hp", 0.0) and d.get("max_hp", 0.0) > 0:
+                hf = clamp(d["hp"] / d["max_hp"], 0.0, 1.0)
+                bw = 46.0 * sf
+                bx = px - bw / 2.0
+                byy = py - 40.0 * sf
+                pg.draw.rect(w, (30, 20, 50), (bx, byy, bw, 5), border_radius=2)
+                pg.draw.rect(w, (210, 150, 255), (bx, byy, max(2.0, bw * hf), 5), border_radius=2)
+        p = self.player
+        if p is None or not p.alive:
+            return
+        # --- «Панцирь»: пульсирующий купол вокруг игрока ---
+        if p.shell_t > 0.0:
+            px, py, sf = point(p.x, p.y)
+            R = (SHELL_DIST - 3.0) * sf
+            col = (120, 255, 195)
+            pul = 0.5 + 0.5 * math.sin(t * 7.0)
+            blink = 1.0
+            if p.shell_t < 1.0:
+                blink = 0.45 + 0.55 * abs(math.sin(t * 18.0))
+            rad_px = max(6, int(round(R * kk)))
+            dome = self._get_dome_surface(rad_px, col)
+            dome.set_alpha(int(235 * blink))
+            w.blit(dome, (int(round(px * kk)) - dome.get_width() // 2,
+                          int(round(py * kk)) - dome.get_height() // 2))
+            if is25:
+                ell = pg.Rect(px - R, py - R * 0.55, R * 2, R * 1.1)
+                pg.draw.ellipse(w, (150, 255, 210), ell, 2)
+                for i in range(3):
+                    a0 = t * 2.2 + i * math.tau / 3.0
+                    pg.draw.arc(w, (225, 255, 242), ell, a0, a0 + 0.8, max(2, int(round(3 * kk * sf))))
+            else:
+                pg.draw.circle(w, (150, 255, 210), (int(px), int(py)), int(R), 2)
+                rect = pg.Rect(int(px - R), int(py - R), int(R * 2), int(R * 2))
+                for i in range(3):
+                    a0 = t * 2.2 + i * math.tau / 3.0
+                    pg.draw.arc(w, (225, 255, 242), rect, a0, a0 + 0.8, max(2, int(round(3 * kk * sf))))
+            for i in range(5):
+                a = -t * 3.1 + i * math.tau / 5.0
+                sx = px + math.cos(a) * R
+                sy = py + (math.sin(a) * R * 0.55 if is25 else math.sin(a) * R)
+                pg.draw.circle(w, (240, 255, 246), (int(sx), int(sy)), max(1, int(round(2.2 * kk * sf))))
+        # --- «Резервуар»: золотые вращающиеся дуги и знак ∞ над кораблём ---
+        if p.reservoir_t > 0.0:
+            px, py, sf = point(p.x, p.y)
+            col = (255, 205, 90)
+            pul = 0.5 + 0.5 * math.sin(t * 6.5)
+            R = (36.0 + 4.0 * pul) * sf
+            if is25:
+                rect = pg.Rect(px - R, py - R * 0.55, R * 2, R * 1.1)
+            else:
+                rect = pg.Rect(px - R, py - R, R * 2, R * 2)
+            for i in range(2):
+                a0 = t * 3.0 + i * math.pi
+                pg.draw.arc(w, (255, 215, 110), rect, a0, a0 + 1.7, max(2, int(round(3 * kk))))
+            iy = py - 46.0 * sf
+            ww = 6.5 * sf
+            rr = max(2, int(round(4.0 * sf)))
+            lw = max(1, int(round(2 * kk)))
+            pg.draw.circle(w, col, (int(px - ww), int(iy)), rr, lw)
+            pg.draw.circle(w, col, (int(px + ww), int(iy)), rr, lw)
+            for i in range(3):
+                a = t * 4.0 + i * math.tau / 3.0
+                sx = px + math.cos(a) * (R + 6.0 * sf)
+                sy = py + (math.sin(a) * (R + 6.0 * sf) * 0.55 if is25 else math.sin(a) * (R + 6.0 * sf))
+                pg.draw.circle(w, (255, 240, 180), (int(sx), int(sy)), max(1, int(round(2.0 * kk * sf))))
+        # --- «Ремкомплект»: зелёные кресты, всплывающие вокруг корабля ---
+        for cr in self.fx_crosses:
+            x0, y0, tt, dd = cr
+            kf = clamp(tt / dd, 0.0, 1.0)
+            px, py, sf = point(x0, y0)
+            py -= (1.0 - kf) * 30.0 * sf
+            sz = (4.0 + 5.0 * kf) * sf
+            wd = max(1, int(round(3 * kk * sf)))
+            col = (int(90 + 90 * kf), int(200 + 55 * kf), int(110 + 50 * kf))
+            pg.draw.line(w, col, (px - sz, py), (px + sz, py), wd)
+            pg.draw.line(w, col, (px, py - sz), (px, py + sz), wd)
 
     def draw_banner(self):
         alpha = int(255 * clamp(self.wave_banner / 0.45, 0.0, 1.0))
@@ -8503,15 +11738,64 @@ class Game:
         draw_text(s, hint, 15, (150, 160, 185), (WIDTH // 2, 604), anchor="center")
 
     # -------------------------------------------------------------- главный цикл
+    def _report_crash(self, exc, show=True):
+        """Пишет traceback в crash_log.txt и показывает сообщение на экране,
+        чтобы сбой не выглядел молчаливым вылетом (особенно в windowed-exe)."""
+        tb = traceback.format_exc()
+        try:
+            ctx = "state=%r wave=%r score=%r view=%r map=%r window=%r k=%.3f" % (
+                getattr(self, "state", "?"), getattr(self, "wave", "?"),
+                getattr(self, "score", "?"),
+                self.view_mode() if hasattr(self, "view_mode") else "?",
+                self.active_map() if hasattr(self, "active_map") else "?",
+                tuple(self.window.get_size()) if self.window is not None else None,
+                float(getattr(self, "k", 0.0)),
+            )
+        except Exception:
+            ctx = "state=%r" % (getattr(self, "state", "?"),)
+        _append_crash_log("=== %s ===\n%s\n%s" % (time.strftime("%Y-%m-%d %H:%M:%S"), ctx, tb.rstrip()))
+        if not show or self.window is None:
+            return
+        try:
+            self.window.fill((12, 6, 14))
+            ww, wh = self.window.get_size()
+            sc = max(1.0, wh / 760.0)
+            f1 = get_font(max(16, int(round(22 * sc))))
+            f2 = get_font(max(13, int(round(15 * sc))), False)
+            img1 = f1.render("Игра остановлена из-за ошибки", True, (255, 150, 140))
+            img2 = f2.render("Подробности — в crash_log.txt. Нажмите любую клавишу", True, (200, 205, 225))
+            self.window.blit(img1, img1.get_rect(center=(ww // 2, wh // 2 - 18)))
+            self.window.blit(img2, img2.get_rect(center=(ww // 2, wh // 2 + 18)))
+            pg.display.flip()
+            pg.event.clear()
+            deadline = pg.time.get_ticks() + 10000
+            while pg.time.get_ticks() < deadline:
+                for ev in pg.event.get():
+                    if ev.type in (pg.KEYDOWN, pg.MOUSEBUTTONDOWN, pg.QUIT):
+                        return
+                pg.time.delay(40)
+        except Exception:
+            pass
+
     def run(self):
         try:
             while self.running:
-                dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
-                self.handle_events()
-                self.update(dt)
-                self.draw()
-                self.present()
+                try:
+                    dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
+                    self.handle_events()
+                    self.update(dt)
+                    self.draw()
+                    self.present()
+                except KeyboardInterrupt:
+                    self.running = False
+                except Exception as exc:
+                    self._report_crash(exc)
+                    self.running = False
         finally:
+            try:
+                self.persist_all()   # прогресс не теряется при выходе/сбое
+            except Exception:
+                pass
             pg.quit()
 
 
@@ -8529,4 +11813,10 @@ if __name__ == "__main__":
             sys.exit(0)
         except Exception:
             sys.exit(1)
-    Game().run()
+    try:
+        _game = Game()
+    except Exception:
+        _append_crash_log("=== %s ===\nОшибка запуска:\n%s" % (
+            time.strftime("%Y-%m-%d %H:%M:%S"), traceback.format_exc()))
+        raise
+    _game.run()

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Сборка готовой версии «Звёздный патруль» для игроков (PyInstaller onefile).
+"""Сборка готовой версии «Апогей Вселенной» для игроков (PyInstaller onefile).
 
 Запуск:
     python build_release.py
 
 Результат в dist_release/:
-    ZvezdnyiPatrul/ZvezdnyiPatrul.exe   — готовая игра одним файлом (без Python)
-    ZvezdnyiPatrul/README.txt           — инструкция для игрока
-    ZvezdnyiPatrul/space_shooter_icon.ico
-    ZvezdnyiPatrul_v1.0.zip             — архив для отправки
+    ApogeyVselennoy/ApogeyVselennoy.exe — готовая игра одним файлом (без Python)
+    ApogeyVselennoy/README.txt          — инструкция для игрока
+    ApogeyVselennoy/space_shooter_icon.ico
+    ApogeyVselennoy_v1.0.zip            — архив для отправки
 """
 import os
 import shutil
@@ -18,7 +18,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-APP_NAME = "ZvezdnyiPatrul"
+APP_NAME = "ApogeyVselennoy"
 VERSION = "1.0"
 DIST_ROOT = os.path.join(ROOT, "dist_release")
 BUILD_ROOT = os.path.join(ROOT, "build", "release")
