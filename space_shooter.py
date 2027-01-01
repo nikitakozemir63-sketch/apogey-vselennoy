@@ -1938,6 +1938,7 @@ def draw_glow_text(surf, txt, size, color, center, glow_color):
 VERSION = "1.0"
 MAX_PROFILES = 8
 FADE_DUR = 0.4
+LEVELUP_INPUT_DELAY = 2.5   # пауза перед выбором улучшения — защита от случайного нажатия
 NAME_MAX = 16
 
 DEFAULT_STATS = dict(runs=0, kills=0, bosses=0, best_bosses=0, coins_total=0, best_wave=0)
@@ -6052,6 +6053,7 @@ class Game:
         self.level_choices = []
         self.selection = 0
         self.card_rects = []
+        self.levelup_lock = 0.0
 
         self.player = Player()
         self.p_bullets = []
@@ -6070,6 +6072,7 @@ class Game:
         self.shop_cat = SHOP_TAB_ORDER[0]
         self.shop_cat_memory = {}
         self.shop_hover = -1             # индекс карточки под мышью (для окна-превью)
+        self.shop_kb_preview = False     # превью выбранной карточки при навигации геймпадом/клавиатурой
         self.shop_tab_rects = []         # [(cat, rect)] — кликабельные вкладки разделов
         self.shop_time = 0.0             # анимация моделей в магазине
         self.shop_preview_rect = None    # прямоугольник окна-превью (чтобы не терять наведение)
@@ -6878,6 +6881,7 @@ class Game:
         elif st == "shop":
             if self.shop_preview_rect and self.shop_preview_rect.collidepoint(pos):
                 return
+            self.shop_kb_preview = False   # мышью управляем наведением сами
             hovered = -1
             for i, r in self.shop_rects:
                 if r.collidepoint(pos):
@@ -7166,9 +7170,20 @@ class Game:
             elif k in (pg.K_UP, pg.K_w) and n:
                 if pos - cols >= 0:
                     self.shop_select(items[pos - cols])
+                else:
+                    # из верхнего ряда — в последний ряд того же столбца (циклический переход)
+                    t = pos
+                    while t + cols < n:
+                        t += cols
+                    if t != pos:
+                        self.shop_select(items[t])
             elif k in (pg.K_DOWN, pg.K_s) and n:
                 if pos + cols < n:
                     self.shop_select(items[pos + cols])
+                else:
+                    t = pos % cols
+                    if t != pos and t < n:
+                        self.shop_select(items[t])
             elif k in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_SPACE):
                 self.buy_shop_item(self.shop_index)
         elif st == "gameover":
@@ -7275,6 +7290,7 @@ class Game:
         self.level_choices = []
         self.selection = 0
         self.card_rects = []
+        self.levelup_lock = 0.0
         self.asteroids = []
         self.cells = []
         self.shockwaves = []
@@ -7394,11 +7410,14 @@ class Game:
         self.level_choices = choices
         self.selection = 0
         self.card_rects = []
+        self.levelup_lock = LEVELUP_INPUT_DELAY
         self.sfx.play("levelup", 0.85)
 
     def choose_upgrade(self, idx):
         if self.state != "levelup" or not (0 <= idx < len(self.level_choices)):
             return
+        if getattr(self, "levelup_lock", 0.0) > 0.0:
+            return   # пауза после появления карточек — защита от случайного нажатия
         key = self.level_choices[idx]
         p = self.player
         p.apply_upgrade(key)
@@ -7411,6 +7430,7 @@ class Game:
                 self.level_choices = choices
                 self.selection = 0
                 self.card_rects = []
+                self.levelup_lock = LEVELUP_INPUT_DELAY
                 return
             self.pending_levels = 0
         # подсказка о выбранном улучшении — уже после закрытия всех карточек
@@ -8494,6 +8514,7 @@ class Game:
         self.shop_cat = SHOP_TAB_ORDER[0]
         self.shop_cat_memory = {}
         self.shop_hover = -1
+        self.shop_kb_preview = False
         self.shop_tab_rects = []
         self.shop_preview_rect = None
         self.shop_msg = ""
@@ -9109,6 +9130,8 @@ class Game:
                 self._resize_pending = False
                 if not self.fullscreen:
                     self.apply_window()
+        if self.state == "levelup" and getattr(self, "levelup_lock", 0.0) > 0.0:
+            self.levelup_lock = max(0.0, self.levelup_lock - dt)
         self.shake = max(0.0, self.shake - dt)
         # эффекты способностей и боссов, паралич, уведомления тикают только в бою
         # (и на экране смерти): на паузе и при выборе улучшений время для них замирает
@@ -10437,6 +10460,7 @@ class Game:
         self.shop_index = target
         self.shop_scroll = 0
         self.shop_hover = -1
+        self.shop_kb_preview = True    # превью выбранного товара (геймпад/клавиатура)
         self.shop_preview_rect = None
         self.notify_hover(("shop", target))
 
@@ -10454,6 +10478,7 @@ class Game:
         if tab != self.shop_cat:
             self.shop_set_cat(tab, keep_idx=idx)
             return
+        self.shop_kb_preview = True
         if idx != self.shop_index:
             self.shop_index = idx
             self.shop_hover = -1
@@ -10663,27 +10688,33 @@ class Game:
         # название и описание
         tx = ib.right + 10
         tw = rr.right - tx - 12
+        by = rr.bottom - (24 if compact else 27)
         if compact:
             draw_fit_text(s, item["name"], 13, WHITE if (selected or hovered) else (214, 222, 238),
                           (tx, rr.y + 8), tw)
+            dsize, dtop, dline = 9, rr.y + 27, 11
         else:
             tsize = 15 if tw >= 180 else 13
             draw_fit_text(s, item["name"], tsize, WHITE if (selected or hovered) else (214, 222, 238),
                           (tx, rr.y + 9), tw)
-            df = get_font(10, False)
+            dsize, dtop, dline = 10, rr.y + 34, 13
+        # описание рисуем и в компактных карточках — столько строк, сколько помещается до нижней строки
+        avail_lines = max(0, (by - 4 - dtop + 2) // dline)
+        max_lines = min(2, avail_lines)
+        if max_lines > 0:
+            df = get_font(dsize, False)
             all_lines = wrap_text(item["desc"], df, tw - 6)
-            lines = all_lines[:2]
-            if len(all_lines) > 2 and lines:
-                lines[1] = lines[1].rstrip() + "…"
+            lines = all_lines[:max_lines]
+            if len(all_lines) > max_lines and lines:
+                lines[-1] = lines[-1].rstrip() + "…"
             sc = pg._ss_render.scale
-            dfs = get_font(max(8, int(round(10 * sc))), False)
-            ly = rr.y + 34
+            dfs = get_font(max(8, int(round(dsize * sc))), False)
+            ly = dtop
             for ln in lines:
                 img = dfs.render(ln, True, (165, 176, 200))
                 s.blit(img, img.get_rect(topleft=rp(tx, ly)))
-                ly += 13
+                ly += dline
         # нижняя строка: прогресс уровней слева, статус/цена справа
-        by = rr.bottom - (24 if compact else 27)
         if item["max"] > 1:
             avail = max(40, tw - 64)
             seg_w = int(clamp((avail - 24) / float(item["max"]) - 3, 5, 14))
@@ -10891,12 +10922,15 @@ class Game:
         draw_text(s, "СТРЕЛКИ — выбор  ·  Q / E — разделы  ·  ENTER — купить  ·  ESC — назад",
                   12, (150, 160, 185), (sw // 2, 742), anchor="center")
 
-        # всплывающее окно-превью при наведении мышью
+        # всплывающее окно-превью: под мышью, а при навигации геймпадом/клавиатурой — у выбранной карточки
         self.shop_preview_rect = None
-        if 0 <= self.shop_hover < len(SHOP):
-            hcard = next((rr for i, rr in self.shop_rects if i == self.shop_hover), None)
+        pv_idx = self.shop_hover if 0 <= self.shop_hover < len(SHOP) else -1
+        if pv_idx < 0 and getattr(self, "shop_kb_preview", False):
+            pv_idx = self.shop_index
+        if 0 <= pv_idx < len(SHOP):
+            hcard = next((rr for i, rr in self.shop_rects if i == pv_idx), None)
             if hcard is not None:
-                self.draw_shop_preview(s, SHOP[self.shop_hover], hcard)
+                self.draw_shop_preview(s, SHOP[pv_idx], hcard)
 
     def draw_shop_price(self, s, price, row, prof):
         afford = prof.get("coins", 0) >= price
@@ -11734,8 +11768,13 @@ class Game:
             pg.draw.rect(s, col if selected else (90, 100, 130), kbox, 2, border_radius=8)
             draw_text(s, str(i + 1), 20, WHITE if selected else DIM, kbox.center, anchor="center")
 
-        hint = "1 · 2 · 3  —  выбрать      ← →  и  ENTER      или клик мышью"
-        draw_text(s, hint, 15, (150, 160, 185), (WIDTH // 2, 604), anchor="center")
+        if getattr(self, "levelup_lock", 0.0) > 0.0:
+            hint = f"Приготовьтесь… выбор откроется через {self.levelup_lock:.1f} с"
+            hcol = (235, 200, 120)
+        else:
+            hint = "1 · 2 · 3  —  выбрать      ← →  и  ENTER      или клик мышью"
+            hcol = (150, 160, 185)
+        draw_text(s, hint, 15, hcol, (WIDTH // 2, 604), anchor="center")
 
     # -------------------------------------------------------------- главный цикл
     def _report_crash(self, exc, show=True):
