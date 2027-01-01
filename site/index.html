@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Апогей Вселенной — космический шутер для Windows</title>
+<meta name="description" content="«Апогей Вселенной» — аркадный космический шутер: волны врагов, пять боссов, магазин с пятью разделами, активные способности, шесть карт боя, два вида боя (2D и 2.5D) и поддержка геймпада. Скачать бесплатно для Windows 10/11.">
+<style>
+  :root{
+    --bg:#050817;
+    --bg-2:#0a1030;
+    --panel:#0d1538;
+    --panel-2:#111b45;
+    --line:#22305e;
+    --ink:#e9efff;
+    --muted:#93a0c9;
+    --cyan:#5fd0ff;
+    --cyan-dim:#2f8fc8;
+    --gold:#ffc93c;
+    --gold-dim:#b8862a;
+    --green:#4ade80;
+    --violet:#a78bfa;
+    --radius:14px;
+    --maxw:1120px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  @media (prefers-reduced-motion: reduce){ html{scroll-behavior:auto} }
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font-family:"Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    font-size:17px;
+    line-height:1.6;
+    overflow-x:hidden;
+  }
+  body::before{
+    content:"";
+    position:fixed;
+    inset:0;
+    z-index:-2;
+    background:
+      radial-gradient(900px 500px at 80% -10%, rgba(47,143,200,.20), transparent 60%),
+      radial-gradient(700px 500px at 0% 30%, rgba(167,139,250,.12), transparent 60%),
+      linear-gradient(180deg, #050817 0%, #071027 45%, #050817 100%);
+  }
+  #stars{position:fixed; inset:0; z-index:-1; width:100%; height:100%; pointer-events:none}
+  img{max-width:100%; display:block}
+  [hidden]{display:none !important}
+  a{color:var(--cyan); text-decoration:none}
+  a:hover{text-decoration:underline}
+  a:focus-visible, button:focus-visible{outline:2px solid var(--cyan); outline-offset:3px; border-radius:6px}
+
+  .wrap{max-width:var(--maxw); margin:0 auto; padding:0 22px}
+  section{scroll-margin-top:84px; padding:74px 0 10px}
+  section:last-of-type{padding-bottom:30px}
+  h1,h2,h3{font-family:"Bahnschrift","Segoe UI",system-ui,sans-serif; line-height:1.15; margin:0}
+  h2{font-size:clamp(26px,3.4vw,38px); letter-spacing:.04em; text-transform:uppercase; margin-bottom:10px}
+  h2 .num{color:var(--cyan); font-size:.62em; margin-right:.5em; vertical-align:.18em; letter-spacing:.12em}
+  .section-lead{color:var(--muted); max-width:70ch; margin:0 0 28px}
+
+  /* Header */
+  header{
+    position:sticky; top:0; z-index:50;
+    backdrop-filter:blur(10px);
+    background:rgba(5,8,23,.78);
+    border-bottom:1px solid rgba(34,48,94,.7);
+  }
+  .nav{display:flex; align-items:center; gap:18px; height:64px}
+  .brand{display:flex; align-items:center; gap:10px; color:var(--ink); font-family:"Bahnschrift","Segoe UI",sans-serif; font-weight:700; letter-spacing:.06em; text-transform:uppercase; text-decoration:none; white-space:nowrap}
+  .brand:hover{text-decoration:none}
+  .brand img{width:32px; height:32px; border-radius:8px}
+  .nav-links{display:flex; gap:4px; margin-left:auto; align-items:center}
+  .nav-links a{color:var(--muted); padding:8px 12px; border-radius:8px; font-size:15px; text-decoration:none}
+  .nav-links a:hover{color:var(--ink); background:rgba(95,208,255,.08)}
+  .btn{
+    position:relative;
+    display:inline-flex; align-items:center; justify-content:center; gap:8px;
+    font-family:"Bahnschrift","Segoe UI",sans-serif; font-weight:700; letter-spacing:.05em;
+    border-radius:10px; padding:13px 22px; border:1px solid transparent; cursor:pointer;
+    text-decoration:none; font-size:16px;
+    transition:transform .18s ease, box-shadow .18s ease, background .18s ease, border-color .18s ease;
+    will-change:transform;
+  }
+  .btn:hover{text-decoration:none}
+  .btn:active{animation:none; transform:translateY(2px)}
+  .btn-gold{
+    background:linear-gradient(180deg,#ffe596 0%,#ffcf52 45%,#e9a61b 100%);
+    border-color:rgba(255,255,255,.28); color:#1c1403;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.65), 0 4px 0 #946a11, 0 10px 22px rgba(255,201,60,.28);
+  }
+  .btn-gold:hover{
+    background:linear-gradient(180deg,#ffecac 0%,#ffd460 45%,#edac22 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.75), 0 7px 0 #946a11, 0 16px 30px rgba(255,201,60,.44);
+  }
+  .btn-gold:active{box-shadow:inset 0 2px 4px rgba(120,80,10,.4), 0 1px 0 #946a11, 0 4px 10px rgba(255,201,60,.25)}
+  .btn-ghost{
+    border-color:var(--line); color:var(--ink);
+    background:linear-gradient(180deg, rgba(28,42,92,.95) 0%, rgba(13,21,56,.95) 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.14), 0 4px 0 #080e26, 0 8px 18px rgba(0,0,0,.35);
+  }
+  .btn-ghost:hover{
+    border-color:var(--cyan-dim);
+    background:linear-gradient(180deg, rgba(36,54,112,.98) 0%, rgba(17,27,69,.98) 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.2), 0 7px 0 #080e26, 0 14px 26px rgba(0,0,0,.45);
+  }
+  .btn-ghost:active{box-shadow:inset 0 2px 4px rgba(0,0,0,.45), 0 1px 0 #080e26, 0 3px 8px rgba(0,0,0,.3)}
+  @media (prefers-reduced-motion: no-preference){
+    .btn:hover{animation:btnFloat 1.7s ease-in-out infinite}
+    .btn-gold:hover{animation:btnFloat 1.7s ease-in-out infinite, btnGlow 1.7s ease-in-out infinite}
+    @keyframes btnFloat{
+      0%,100%{transform:translateY(-3px) rotate(0deg)}
+      25%{transform:translateY(-4.5px) rotate(-.7deg)}
+      75%{transform:translateY(-2.5px) rotate(.7deg)}
+    }
+    @keyframes btnGlow{
+      0%,100%{filter:drop-shadow(0 0 0 rgba(255,201,60,0))}
+      50%{filter:drop-shadow(0 0 10px rgba(255,201,60,.35))}
+    }
+  }
+  @media (prefers-reduced-motion: reduce){ .btn:hover{transform:translateY(-1px)} }
+  .btn-sm{padding:9px 16px; font-size:14px}
+  .nav-cta{margin-left:6px}
+  .nav-toggle{display:none; margin-left:auto; background:none; border:1px solid var(--line); color:var(--ink); border-radius:8px; padding:8px 10px; cursor:pointer}
+  .nav-toggle svg{display:block}
+
+  /* Hero */
+  .hero{padding:64px 0 30px}
+  .hero-grid{display:grid; grid-template-columns:1.02fr .98fr; gap:44px; align-items:center}
+  .kicker{display:inline-flex; align-items:center; gap:8px; color:var(--gold); font-size:13px; letter-spacing:.14em; text-transform:uppercase; font-family:"Bahnschrift",sans-serif; border:1px solid rgba(255,201,60,.3); background:rgba(255,201,60,.06); padding:5px 12px; border-radius:999px; margin-bottom:18px}
+  .hero h1{
+    font-size:clamp(44px,6.4vw,76px);
+    font-weight:800;
+    letter-spacing:.02em;
+    text-transform:uppercase;
+    line-height:.98;
+    margin:0 0 14px;
+    background:linear-gradient(180deg,#ffffff 0%,#b9ecff 55%,#5fd0ff 100%);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    filter:drop-shadow(0 0 22px rgba(95,208,255,.35));
+  }
+  .hero .sub{font-family:"Bahnschrift","Segoe UI",sans-serif; letter-spacing:.22em; text-transform:uppercase; color:var(--muted); font-size:14px; margin:0 0 18px}
+  .hero p.lead{color:#b9c5e6; font-size:18px; margin:0 0 26px; max-width:52ch}
+  .hero-actions{display:flex; flex-wrap:wrap; gap:12px; margin-bottom:22px}
+  .chips{display:flex; flex-wrap:wrap; gap:8px}
+  .chip{font-size:13px; color:var(--muted); border:1px solid var(--line); background:rgba(13,21,56,.6); padding:5px 11px; border-radius:999px}
+  .shot-frame{
+    position:relative; border-radius:var(--radius);
+    border:1px solid rgba(95,208,255,.35);
+    background:#070c20;
+    box-shadow:0 20px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(5,8,23,.8), 0 0 48px rgba(47,143,200,.18);
+    overflow:hidden;
+  }
+  .shot-frame img{width:100%; height:auto}
+  .shot-frame .corner{position:absolute; width:22px; height:22px; border:2px solid var(--cyan); opacity:.85; pointer-events:none}
+  .shot-frame .corner.tl{top:10px; left:10px; border-right:0; border-bottom:0}
+  .shot-frame .corner.tr{top:10px; right:10px; border-left:0; border-bottom:0}
+  .shot-frame .corner.bl{bottom:10px; left:10px; border-right:0; border-top:0}
+  .shot-frame .corner.br{bottom:10px; right:10px; border-left:0; border-top:0}
+  .hero-note{display:flex; align-items:center; gap:10px; margin-top:14px; color:var(--muted); font-size:14px}
+  .hero-note img{width:26px; height:26px; border-radius:6px}
+
+  /* Cards/features */
+  .features{display:grid; grid-template-columns:repeat(3,1fr); gap:16px}
+  .card{
+    background:linear-gradient(180deg, rgba(17,27,69,.85), rgba(10,16,48,.85));
+    border:1px solid var(--line); border-radius:var(--radius); padding:20px 20px 18px;
+  }
+  .card h3{font-size:18px; letter-spacing:.03em; text-transform:uppercase; margin-bottom:8px; color:#d7e6ff}
+  .card p{margin:0; color:var(--muted); font-size:15px}
+  .card .ico{width:34px; height:34px; margin-bottom:12px; color:var(--cyan)}
+  .roster{display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px}
+  .roster h3{font-size:15px; letter-spacing:.1em; text-transform:uppercase; color:var(--gold); margin-bottom:10px}
+  .tags{display:flex; flex-wrap:wrap; gap:8px}
+  .tag{font-size:14px; background:rgba(13,21,56,.8); border:1px solid var(--line); padding:5px 12px; border-radius:8px; color:#c8d4f5}
+  .roster .card{margin-top:4px}
+  .muted{color:var(--muted)}
+
+  /* View switch */
+  .switch{display:inline-flex; gap:6px; background:rgba(10,16,48,.8); border:1px solid var(--line); padding:5px; border-radius:12px; margin-bottom:18px}
+  .switch button{
+    border:0; background:none; color:var(--muted); font-family:"Bahnschrift","Segoe UI",sans-serif;
+    font-size:15px; letter-spacing:.06em; text-transform:uppercase; padding:9px 18px; border-radius:8px; cursor:pointer;
+  }
+  .switch button[aria-pressed="true"]{background:linear-gradient(180deg,#254a86,#1a356b); color:#fff; box-shadow:inset 0 0 0 1px rgba(95,208,255,.4)}
+  .view-grid{display:grid; grid-template-columns:1.15fr .85fr; gap:26px; align-items:start}
+  .view-caption{background:rgba(13,21,56,.7); border:1px solid var(--line); border-radius:var(--radius); padding:20px}
+  .view-caption h3{font-size:20px; text-transform:uppercase; letter-spacing:.04em; margin-bottom:8px}
+  .view-caption p{color:var(--muted); margin:0 0 10px; font-size:15px}
+  .view-caption p:last-child{margin-bottom:0}
+
+  /* Gallery */
+  .gallery{display:grid; grid-template-columns:repeat(3,1fr); gap:14px}
+  .gallery button{
+    position:relative; display:block; padding:0; border:1px solid var(--line); border-radius:12px;
+    background:#070c20; overflow:hidden; cursor:zoom-in; text-align:left;
+  }
+  .gallery button:hover{border-color:var(--cyan-dim)}
+  .gallery img{width:100%; aspect-ratio:4/3; object-fit:cover; transition:transform .2s ease; display:block}
+  .gallery button:hover img{transform:scale(1.03)}
+  .gallery .cap{position:absolute; left:0; right:0; bottom:0; padding:22px 12px 9px; font-size:13px; color:#e6efff; background:linear-gradient(180deg, transparent, rgba(5,8,23,.92)); pointer-events:none}
+  .gallery button.wide{grid-column:span 2}
+  .gallery button.wide img{aspect-ratio:16/9}
+
+  /* Lightbox */
+  .lightbox{position:fixed; inset:0; z-index:100; display:none; align-items:center; justify-content:center; background:rgba(3,5,15,.92); padding:22px}
+  .lightbox.open{display:flex}
+  .lightbox-inner{max-width:min(1040px,100%); width:100%; position:relative}
+  .lightbox img{width:100%; height:auto; border-radius:12px; border:1px solid var(--line); box-shadow:0 24px 70px rgba(0,0,0,.7)}
+  .lightbox .lb-cap{color:var(--muted); font-size:14px; text-align:center; margin-top:10px}
+  .lb-btn{position:absolute; top:50%; transform:translateY(-50%); width:42px; height:42px; border-radius:50%; border:1px solid var(--line); background:rgba(13,21,56,.92); color:#fff; font-size:20px; cursor:pointer; line-height:1}
+  .lb-prev{left:-8px}.lb-next{right:-8px}
+  .lb-close{position:absolute; top:-46px; right:0; width:auto; height:auto; border-radius:8px; padding:7px 14px; font-size:14px; transform:none}
+  @media (max-width:600px){ .lb-prev{left:4px}.lb-next{right:4px} }
+
+  /* Tips */
+  .tips{display:grid; grid-template-columns:repeat(2,1fr); gap:12px; list-style:none; padding:0; margin:0}
+  .tips li{
+    background:rgba(13,21,56,.65); border:1px solid var(--line); border-radius:12px; padding:14px 16px 14px 44px;
+    position:relative; color:#c8d4f5; font-size:15.5px;
+  }
+  .tips li::before{
+    content:""; position:absolute; left:16px; top:19px; width:14px; height:14px; border-radius:50%;
+    background:radial-gradient(circle at 35% 35%, #ffe28a, #f2b52e 60%, #b8862a);
+    box-shadow:0 0 10px rgba(255,201,60,.5);
+  }
+
+  /* Download */
+  .download-grid{display:grid; grid-template-columns:1fr 1fr; gap:16px}
+  .dl-card{background:linear-gradient(180deg, rgba(17,27,69,.9), rgba(10,16,48,.9)); border:1px solid var(--line); border-radius:var(--radius); padding:22px}
+  .dl-card.primary{border-color:rgba(255,201,60,.45); box-shadow:0 0 0 1px rgba(255,201,60,.1), 0 12px 40px rgba(255,201,60,.08)}
+  .dl-card h3{font-size:19px; text-transform:uppercase; letter-spacing:.04em; margin-bottom:6px}
+  .dl-card .meta{color:var(--muted); font-size:14px; margin:0 0 16px}
+  .dl-card .btn{width:100%}
+  .dl-card .alt{margin-top:12px; font-size:14px; color:var(--muted)}
+  .info-grid{display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px}
+  .info{background:rgba(13,21,56,.55); border:1px solid var(--line); border-radius:var(--radius); padding:20px}
+  .info h3{font-size:16px; letter-spacing:.06em; text-transform:uppercase; text-transform:uppercase; margin-bottom:10px; color:#d7e6ff}
+  .info ol, .info ul{margin:0; padding-left:20px; color:var(--muted); font-size:15px}
+  .info li{margin-bottom:6px}
+  .info li:last-child{margin-bottom:0}
+  .info li strong{color:#cfdaf7; font-weight:600}
+  code{font-family:"Cascadia Mono","Consolas",monospace; font-size:.88em; background:#101a40; border:1px solid var(--line); border-radius:5px; padding:1px 5px; color:#cfe3ff; word-break:break-word}
+  .warn{display:flex; gap:10px; align-items:flex-start; margin-top:16px; padding:14px 16px; border-radius:12px; border:1px solid rgba(255,201,60,.35); background:rgba(255,201,60,.06); color:#f3e3b5; font-size:14.5px}
+  .warn svg{flex:0 0 20px; margin-top:2px; color:var(--gold)}
+
+  /* Объём и лёгкое движение плашек */
+  .card, .dl-card, .info, .tips li, .view-caption, .gallery button, .chip, .tag, .kicker{
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 3px 0 rgba(4,8,20,.65), 0 10px 22px rgba(0,0,0,.32);
+    transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+  }
+  .info, .tips li{background:linear-gradient(180deg, rgba(20,31,74,.78), rgba(10,16,48,.72))}
+  .card:hover, .dl-card:hover, .info:hover, .tips li:hover, .view-caption:hover, .gallery button:hover, .chip:hover, .tag:hover{
+    transform: translateY(-3px);
+    border-color: rgba(95,208,255,.45);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 6px 0 rgba(4,8,20,.65), 0 18px 32px rgba(0,0,0,.42);
+  }
+  .dl-card.primary{
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 3px 0 rgba(4,8,20,.65), 0 0 0 1px rgba(255,201,60,.12), 0 12px 36px rgba(255,201,60,.12);
+  }
+  .dl-card.primary:hover{
+    border-color: rgba(255,201,60,.6);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 6px 0 rgba(4,8,20,.65), 0 0 0 1px rgba(255,201,60,.22), 0 18px 40px rgba(255,201,60,.2);
+  }
+  .gallery button:hover{
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 6px 0 rgba(4,8,20,.65), 0 18px 32px rgba(0,0,0,.42), 0 0 0 1px rgba(95,208,255,.25);
+  }
+  .chip, .tag{box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 2px 0 rgba(4,8,20,.6), 0 4px 10px rgba(0,0,0,.25)}
+  .chip:hover, .tag:hover{transform: translateY(-2px); box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 4px 0 rgba(4,8,20,.6), 0 8px 16px rgba(0,0,0,.3)}
+  .kicker:hover{transform: translateY(-2px); border-color: rgba(255,201,60,.55); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 4px 0 rgba(4,8,20,.6), 0 8px 16px rgba(0,0,0,.3)}
+  .switch{box-shadow: inset 0 2px 4px rgba(0,0,0,.5), 0 1px 0 rgba(255,255,255,.06)}
+  .switch button{transition: transform .18s ease, background .18s ease, color .18s ease, box-shadow .18s ease}
+  .switch button:hover{transform: translateY(-1px); color:var(--ink)}
+  .switch button[aria-pressed="true"]{box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 2px 0 rgba(4,8,20,.55), 0 4px 10px rgba(0,0,0,.3)}
+  @media (prefers-reduced-motion: no-preference){
+    .card:hover, .dl-card:hover, .info:hover, .tips li:hover, .view-caption:hover, .gallery button:hover, .chip:hover, .tag:hover{
+      animation: plaqueBob 2.4s ease-in-out infinite;
+    }
+    @keyframes plaqueBob{
+      0%,100%{transform:translateY(-2.5px) rotate(0deg)}
+      50%{transform:translateY(-4.5px) rotate(-.25deg)}
+    }
+  }
+  @media (prefers-reduced-motion: reduce){
+    .card:hover, .dl-card:hover, .info:hover, .tips li:hover, .view-caption:hover, .gallery button:hover, .chip:hover, .tag:hover, .kicker:hover{
+      transform:none; animation:none;
+    }
+  }
+
+  footer{margin-top:70px; border-top:1px solid rgba(34,48,94,.7); padding:26px 0 36px; color:var(--muted); font-size:14px}
+  .foot{display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between}
+
+  @media (max-width:940px){
+    .hero-grid{grid-template-columns:1fr; gap:28px}
+    .features{grid-template-columns:repeat(2,1fr)}
+    .view-grid{grid-template-columns:1fr}
+    .gallery{grid-template-columns:repeat(2,1fr)}
+    .download-grid, .info-grid{grid-template-columns:1fr}
+  }
+  @media (max-width:760px){
+    .nav-links{display:none}
+    .nav-links.open{display:flex; position:absolute; top:64px; left:0; right:0; flex-direction:column; align-items:stretch; background:rgba(5,8,23,.98); border-bottom:1px solid var(--line); padding:10px 22px 16px; gap:2px}
+    .nav-links.open a{padding:11px 10px}
+    .nav-links.open .nav-cta{margin:8px 0 0; text-align:center}
+    .nav-toggle{display:block}
+    section{padding-top:56px}
+    .hero{padding-top:40px}
+  }
+  @media (max-width:560px){
+    body{font-size:16px}
+    .features, .roster, .tips, .gallery{grid-template-columns:1fr}
+    .gallery button.wide{grid-column:span 1}
+    .gallery button.wide img{aspect-ratio:4/3}
+    .hero-actions .btn{width:100%}
+  }
+</style>
+</head>
+<body>
+<canvas id="stars" aria-hidden="true"></canvas>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="#top" aria-label="Апогей Вселенной — к началу">
+      <img src="assets/img/icon.png" alt="">
+      <span>Апогей Вселенной</span>
+    </a>
+    <button class="nav-toggle" id="navToggle" aria-label="Открыть меню" aria-expanded="false" aria-controls="navLinks">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <nav class="nav-links" id="navLinks" aria-label="Разделы страницы">
+      <a href="#about">Об игре</a>
+      <a href="#views">Виды боя</a>
+      <a href="#gallery">Скриншоты</a>
+      <a href="#tips">Советы</a>
+      <a href="#download">Скачать</a>
+      <a class="btn btn-gold btn-sm nav-cta" href="download/ApogeyVselennoy/ApogeyVselennoy.exe" download>Скачать</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <!-- HERO -->
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div>
+        <span class="kicker">Windows 10/11 · версия 1.0</span>
+        <h1 id="hero-title">Апогей<br>Вселенной</h1>
+        <p class="sub">Космический шутер</p>
+        <p class="lead">Аркадный вертикальный скролл-шутер: волны врагов, пять типов боссов, магазин, прокачка, активные способности, шесть карт боя и два вида боя — 2D и 2.5D «Панорамный визор».</p>
+        <div class="hero-actions">
+          <a class="btn btn-gold" href="download/ApogeyVselennoy/ApogeyVselennoy.exe" download>Скачать для Windows</a>
+          <a class="btn btn-ghost" href="#gallery">Смотреть скриншоты</a>
+        </div>
+        <div class="chips">
+          <span class="chip">Клавиатура и геймпад</span>
+          <span class="chip">~14 МБ</span>
+        </div>
+        <div class="hero-note">
+          <img src="assets/img/icon.png" alt="">
+          <span>Сборка v1.0 · один исполняемый файл — скачал и запустил</span>
+        </div>
+      </div>
+      <div>
+        <div class="shot-frame">
+          <img src="assets/img/title.png" width="1024" height="768" alt="Главное меню игры «Апогей Вселенной»">
+          <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ABOUT -->
+  <section id="about" aria-labelledby="about-title">
+    <div class="wrap">
+      <h2 id="about-title"><span class="num">01</span>Об игре</h2>
+      <p class="section-lead">Ведите истребитель сквозь бесконечные волны врагов, собирайте монеты, покупайте оружие и улучшения в магазине, прокачивайтесь за уровень и сражайтесь с боссами каждые пять волн.</p>
+
+      <div class="features">
+        <div class="card">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg>
+          <h3>Волны и боссы</h3>
+          <p>Каждая волна сложнее предыдущей. Каждые 5 волн выходит один из пяти типов боссов — у каждого свои атаки и ульта при HP ≤ 50%. Типы идут из перемешанной сумки, поэтому подряд не повторяются.</p>
+        </div>
+        <div class="card">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>
+          <h3>Оружие и способности</h3>
+          <p>Два слота оружия с переключением по TAB, пассивные улучшения и семь активных способностей (две выбираются в меню «Персонаж»): «Аварийный залп», «Стазис», «Панцирь», «Резервуар», «Ремкомплект», «Иллюзии» и «Игры разума».</p>
+        </div>
+        <div class="card">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="M3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+          <h3>Магазин</h3>
+          <p>Пять разделов: пассивные навыки, маяки и порталы, активные способности, оружие и косметика — скины, карты боя и «Панорамный визор». Предметы четырёх редкостей: обычные, редкие, эпические и легендарные.</p>
+        </div>
+        <div class="card">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="8" height="16" rx="2"/><rect x="13" y="4" width="8" height="10" rx="2"/><path d="M13 18h8"/></svg>
+          <h3>Улучшения за уровень</h3>
+          <p>При повышении уровня выберите одно из трёх случайных улучшений — обычных, редких или эпических. Комбинируйте их, чтобы собрать свою сборку.</p>
+        </div>
+        <div class="card">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7l9 5 9-5M3 17l9 5 9-5M3 12l9 5 9-5"/></svg>
+          <h3>Два вида боя</h3>
+          <p>Классический вид 2D и перспективный 2.5D «Панорамный визор» с собственным полем боя. Второй вид открывается покупкой в магазине, а шесть карт боя меняют фон сражения в обоих видах.</p>
+        </div>
+        <div class="card">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="7" width="20" height="10" rx="4"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/></svg>
+          <h3>Управление под себя</h3>
+          <p>Клавиатура и геймпад (Xbox-раскладка, подключается на ходу). Клавиши и кнопки геймпада переназначаются в «Настройки → Управление».</p>
+        </div>
+      </div>
+
+      <div class="roster">
+        <div class="card">
+          <h3>Враги</h3>
+          <div class="tags">
+            <span class="tag">Ныряльщик</span>
+            <span class="tag">Щитоносец</span>
+            <span class="tag">Минёр (с минами)</span>
+            <span class="tag">Разделитель</span>
+            <span class="tag">Ремонтник</span>
+            <span class="tag">Спираль</span>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Боссы</h3>
+          <div class="tags">
+            <span class="tag">Материнский корабль</span>
+            <span class="tag">Лучевой страж</span>
+            <span class="tag">Гравитон</span>
+            <span class="tag">Цербер</span>
+            <span class="tag">Червь</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEWS -->
+  <section id="views" aria-labelledby="views-title">
+    <div class="wrap">
+      <h2 id="views-title"><span class="num">02</span>Два вида боя</h2>
+      <p class="section-lead">Переключайтесь между классическим 2D и перспективным 2.5D «Панорамным визором» — посмотрите, как выглядит поле боя в каждом из них.</p>
+
+      <div class="switch" role="group" aria-label="Выбор вида боя">
+        <button type="button" id="btnView2d" aria-pressed="true">2D</button>
+        <button type="button" id="btnView25d" aria-pressed="false">2.5D «Панорамный визор»</button>
+      </div>
+
+      <div class="view-grid">
+        <div class="shot-frame">
+          <img id="viewImg2d" src="assets/img/view_2d_main.png" width="1024" height="768" alt="Вид боя 2D: волна 1, истребитель внизу экрана">
+          <img id="viewImg25d" src="assets/img/view_25d_main.png" width="1024" height="768" alt="Вид боя 2.5D «Панорамный визор»: перспективное поле боя" hidden>
+          <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+        </div>
+        <div class="view-caption" aria-live="polite">
+          <h3 id="viewTitle">Классический 2D</h3>
+          <p id="viewText">Проверенный вертикальный скролл-шутер: поле видно целиком, враги и пули читаются с первого взгляда. Доступен с самого начала.</p>
+          <p class="muted" id="viewHint">HUD показывает счёт, уровень, волну, монеты, здоровье, боезапас и текущее оружие.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- GALLERY -->
+  <section id="gallery" aria-labelledby="gallery-title">
+    <div class="wrap">
+      <h2 id="gallery-title"><span class="num">03</span>Скриншоты</h2>
+      <p class="section-lead">Нажмите на снимок, чтобы увеличить. Стрелки на клавиатуре переключают изображения, Esc закрывает просмотр.</p>
+
+      <div class="gallery" id="galleryGrid">
+        <button type="button" data-src="assets/img/title.png" data-caption="Главное меню: играть, персонаж, магазин, статистика, настройки, профили">
+          <img src="assets/img/title.png" width="1024" height="768" alt="Главное меню игры" decoding="async">
+          <span class="cap">Главное меню</span>
+        </button>
+        <button type="button" data-src="assets/img/gameplay.png" data-caption="Бой: волна врагов, маяки и порталы на поле">
+          <img src="assets/img/gameplay.png" width="1024" height="768" alt="Игровой процесс" decoding="async">
+          <span class="cap">Бой</span>
+        </button>
+        <button type="button" data-src="assets/img/boss.png" data-caption="Босс: у каждого из пяти типов свои атаки и ульта при HP ≤ 50%">
+          <img src="assets/img/boss.png" width="1024" height="768" alt="Сражение с боссом" decoding="async">
+          <span class="cap">Босс</span>
+        </button>
+        <button type="button" data-src="assets/img/shop.png" data-caption="Магазин: обычные, редкие, эпические улучшения, маяки и порталы">
+          <img src="assets/img/shop.png" width="1024" height="768" alt="Магазин" decoding="async">
+          <span class="cap">Магазин</span>
+        </button>
+        <button type="button" data-src="assets/img/levelup.png" data-caption="Повышение уровня: выберите одно из трёх случайных улучшений">
+          <img src="assets/img/levelup.png" width="1024" height="768" alt="Выбор улучшения при повышении уровня" decoding="async">
+          <span class="cap">Повышение уровня</span>
+        </button>
+        <button type="button" data-src="assets/img/view_25d_main.png" data-caption="Вид 2.5D «Панорамный визор»: перспективное поле боя">
+          <img src="assets/img/view_25d_main.png" width="1024" height="768" alt="Вид 2.5D «Панорамный визор»" decoding="async">
+          <span class="cap">2.5D «Панорамный визор»</span>
+        </button>
+        <button type="button" data-src="assets/img/weapon_railgun_25d.png" data-caption="2.5D: оружие «Рельсотрон» в бою">
+          <img src="assets/img/weapon_railgun_25d.png" width="1024" height="768" alt="Оружие рельсотрон в 2.5D-виде" decoding="async">
+          <span class="cap">2.5D: рельсотрон</span>
+        </button>
+        <button type="button" data-src="assets/img/view_2d_main.png" data-caption="Вид 2D: классическое поле боя">
+          <img src="assets/img/view_2d_main.png" width="1024" height="768" alt="Вид 2D" decoding="async">
+          <span class="cap">2D</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TIPS -->
+  <section id="tips" aria-labelledby="tips-title">
+    <div class="wrap">
+      <h2 id="tips-title"><span class="num">04</span>Советы</h2>
+      <p class="section-lead">Коротко о том, как быстрее освоиться и копить монеты.</p>
+      <ul class="tips">
+        <li>Первые волны простые, дальше появляются новые враги, а каждые 5 волн выходит босс.</li>
+        <li>Монеты падают с врагов (шанс 15%), с босса — всегда 10. Копите на магазин.</li>
+        <li>В магазине пять разделов: пассивные навыки, маяки и порталы, активные способности, оружие и косметика (скины, карты боя, «Панорамный визор»).</li>
+        <li>Одновременно можно взять две активные способности — выберите их в меню «Персонаж» (клавиши E и F или B и X на геймпаде).</li>
+        <li>Карты боя из раздела «Косметика» меняют фон в 2D и 2.5D: «Водоворот», «Парад планет», «Мшистые утёсы», «Кольца Сатурна», «Ржавый Марс», «Ледяные гиганты».</li>
+        <li>За каждый уровень даётся выбор одного из трёх случайных улучшений — подбирайте сочетание под свой стиль.</li>
+        <li>Стало сложно — потренируйтесь на более лёгком старте или смените оружие.</li>
+        <li>Маяк снимает вражеские пули, а луч стазиса парализует врагов — используйте способности вовремя.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- DOWNLOAD -->
+  <section id="download" aria-labelledby="download-title">
+    <div class="wrap">
+      <h2 id="download-title"><span class="num">05</span>Скачать</h2>
+      <p class="section-lead">Версия 1.0 для Windows 10/11 (64 бит). Установка не нужна, Python не нужен.</p>
+
+      <div class="download-grid">
+        <div class="dl-card primary">
+          <h3>Апогей Вселенной</h3>
+          <p class="meta">~14 МБ · один исполняемый файл · рекомендуется</p>
+          <a class="btn btn-gold" href="download/ApogeyVselennoy/ApogeyVselennoy.exe" download>Скачать Апогей Вселенной</a>
+          <p class="alt">Скачайте и сразу запустите — установка и распаковка не нужны. <a href="download/ApogeyVselennoy/README.txt">README.txt</a> — инструкция для игрока в текстовом виде.</p>
+        </div>
+        <div class="dl-card">
+          <h3>ZIP-архив</h3>
+          <p class="meta">ApogeyVselennoy_v1.0.zip · ~14 МБ</p>
+          <a class="btn btn-ghost" href="download/ApogeyVselennoy_v1.0.zip" download>Скачать архив</a>
+          <p class="alt">Запасной вариант: внутри <code>ApogeyVselennoy.exe</code>, <code>README.txt</code> и иконка. Распакуйте в любую папку — например, на рабочий стол.</p>
+        </div>
+      </div>
+
+      <div class="info-grid">
+        <div class="info">
+          <h3>Как запустить</h3>
+          <ol>
+            <li>Скачайте <strong>ApogeyVselennoy.exe</strong> и запустите его (двойным кликом).</li>
+            <li>Если хотите — создайте для файла папку, например на Рабочем столе.</li>
+            <li>В меню выберите «ИГРАТЬ». Огонь — <strong>ПРОБЕЛ</strong>, пауза — <strong>P</strong> или <strong>ESC</strong>, полный экран — <strong>F11</strong>.</li>
+          </ol>
+        </div>
+        <div class="info">
+          <h3>Сохранения</h3>
+          <ul>
+            <li>Профили, монеты, покупки, рекорды и настройки хранятся в файле <code>%APPDATA%\ApogeyVselennoy\space_shooter_save.json</code>.</li>
+            <li>Файл создаётся автоматически при игре.</li>
+            <li>Чтобы начать с чистого листа, закройте игру и удалите этот файл (или создайте новый профиль в меню «ПРОФИЛИ»).</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="warn" role="note">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4M12 17h.01"/></svg>
+        <span>Если Windows SmartScreen покажет предупреждение — нажмите «Подробнее» → «Выполнить в любом случае»: файл собран из открытого кода игры и просто не имеет цифровой подписи.</span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>«Апогей Вселенной» · версия 1.0 · Python + pygame</span>
+    <span>Windows 10/11 (64 бит) · клавиатура и геймпад</span>
+  </div>
+</footer>
+
+<!-- Lightbox -->
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Просмотр скриншота" hidden>
+  <div class="lightbox-inner">
+    <button type="button" class="lb-btn lb-close" id="lbClose" aria-label="Закрыть просмотр">Закрыть ✕</button>
+    <button type="button" class="lb-btn lb-prev" id="lbPrev" aria-label="Предыдущий скриншот">‹</button>
+    <img id="lbImage" src="assets/img/title.png" alt="Главное меню игры">
+    <button type="button" class="lb-btn lb-next" id="lbNext" aria-label="Следующий скриншот">›</button>
+    <p class="lb-cap" id="lbCap"></p>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* Starfield background */
+  var canvas = document.getElementById('stars');
+  var ctx = canvas.getContext && canvas.getContext('2d');
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var stars = [];
+  var W = 0, H = 0, dpr = 1;
+
+  function resizeStars(){
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.floor(W * dpr);
+    canvas.height = Math.floor(H * dpr);
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var count = Math.min(220, Math.max(70, Math.floor(W * H / 9000)));
+    stars = [];
+    for (var i = 0; i < count; i++){
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * 1.4 + 0.4,
+        s: Math.random() * 0.25 + 0.05,
+        a: Math.random() * 0.6 + 0.25
+      });
+    }
+    if (ctx) drawStars();
+  }
+
+  function drawStars(){
+    if (!ctx) return;
+    ctx.clearRect(0, 0, W, H);
+    for (var i = 0; i < stars.length; i++){
+      var st = stars[i];
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(200,225,255,' + st.a.toFixed(2) + ')';
+      ctx.fill();
+    }
+  }
+
+  var rafId = null;
+  function tick(){
+    for (var i = 0; i < stars.length; i++){
+      var st = stars[i];
+      st.y += st.s;
+      if (st.y > H + 2){ st.y = -2; st.x = Math.random() * W; }
+    }
+    drawStars();
+    rafId = window.requestAnimationFrame(tick);
+  }
+
+  resizeStars();
+  window.addEventListener('resize', resizeStars);
+  if (!reduceMotion && ctx) rafId = window.requestAnimationFrame(tick);
+
+  /* Mobile nav */
+  var navToggle = document.getElementById('navToggle');
+  var navLinks = document.getElementById('navLinks');
+  navToggle.addEventListener('click', function(){
+    var open = navLinks.classList.toggle('open');
+    navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  navLinks.addEventListener('click', function(e){
+    if (e.target.tagName === 'A' && navLinks.classList.contains('open')){
+      navLinks.classList.remove('open');
+      navToggle.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  /* View switch 2D / 2.5D */
+  var views = {
+    '2d': {
+      title: 'Классический 2D',
+      text: 'Проверенный вертикальный скролл-шутер: поле видно целиком, враги и пули читаются с первого взгляда. Доступен с самого начала.',
+      hint: 'HUD показывает счёт, уровень, волну, монеты, здоровье, боезапас и текущее оружие.'
+    },
+    '25d': {
+      title: '2.5D «Панорамный визор»',
+      text: 'Перспективное поле боя с уходящей вдаль сеткой и параллаксом. Открывается покупкой в магазине.',
+      hint: 'Игровое поле то же самое — меняется только вид: маяки, порталы и враги на месте.'
+    }
+  };
+  var btnView2d = document.getElementById('btnView2d');
+  var btnView25d = document.getElementById('btnView25d');
+  var viewImg2d = document.getElementById('viewImg2d');
+  var viewImg25d = document.getElementById('viewImg25d');
+  var viewTitle = document.getElementById('viewTitle');
+  var viewText = document.getElementById('viewText');
+  var viewHint = document.getElementById('viewHint');
+
+  function setView(key){
+    var v = views[key];
+    if (!v) return;
+    viewImg2d.hidden = key !== '2d';
+    viewImg25d.hidden = key !== '25d';
+    viewTitle.textContent = v.title;
+    viewText.textContent = v.text;
+    viewHint.textContent = v.hint;
+    btnView2d.setAttribute('aria-pressed', key === '2d' ? 'true' : 'false');
+    btnView25d.setAttribute('aria-pressed', key === '25d' ? 'true' : 'false');
+  }
+  btnView2d.addEventListener('click', function(){ setView('2d'); });
+  btnView25d.addEventListener('click', function(){ setView('25d'); });
+
+  /* Gallery lightbox */
+  var galleryButtons = Array.prototype.slice.call(document.querySelectorAll('#galleryGrid button'));
+  var lightbox = document.getElementById('lightbox');
+  var lbImage = document.getElementById('lbImage');
+  var lbCap = document.getElementById('lbCap');
+  var lbClose = document.getElementById('lbClose');
+  var lbPrev = document.getElementById('lbPrev');
+  var lbNext = document.getElementById('lbNext');
+  var lbIndex = 0;
+  var lastFocus = null;
+
+  function showShot(idx){
+    lbIndex = (idx + galleryButtons.length) % galleryButtons.length;
+    var b = galleryButtons[lbIndex];
+    var thumb = b.querySelector('img');
+    lbImage.src = thumb.currentSrc || thumb.src;
+    lbImage.alt = thumb.alt;
+    lbCap.textContent = b.getAttribute('data-caption');
+  }
+  function openLightbox(idx){
+    lastFocus = document.activeElement;
+    showShot(idx);
+    lightbox.hidden = false;
+    lightbox.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    lbClose.focus();
+  }
+  function closeLightbox(){
+    lightbox.classList.remove('open');
+    lightbox.hidden = true;
+    document.body.style.overflow = '';
+    if (lastFocus) lastFocus.focus();
+  }
+  galleryButtons.forEach(function(b, i){
+    b.addEventListener('click', function(){ openLightbox(i); });
+  });
+  lbClose.addEventListener('click', closeLightbox);
+  lbPrev.addEventListener('click', function(){ showShot(lbIndex - 1); });
+  lbNext.addEventListener('click', function(){ showShot(lbIndex + 1); });
+  lightbox.addEventListener('click', function(e){
+    if (e.target === lightbox) closeLightbox();
+  });
+  document.addEventListener('keydown', function(e){
+    if (!lightbox.classList.contains('open')) return;
+    if (e.key === 'Escape') closeLightbox();
+    else if (e.key === 'ArrowLeft') showShot(lbIndex - 1);
+    else if (e.key === 'ArrowRight') showShot(lbIndex + 1);
+  });
+})();
+</script>
+</body>
+</html>

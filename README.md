@@ -1,6 +1,6 @@
 # Апогей Вселенной
 
-Аркадный космический шутер на Python + pygame: вертикальный скролл-шутер с волнами врагов, боссами, магазином, прокачкой, активными способностями и двумя видами боя — 2D и 2.5D («Панорамный визор»).
+Аркадный космический шутер на Python + pygame: вертикальный скролл-шутер с волнами врагов, боссами, магазином с пятью разделами, прокачкой, активными способностями, картами боя и двумя видами боя — 2D и 2.5D («Панорамный визор»).
 
 ![Иконка игры](space_shooter_icon.png)
 
@@ -11,6 +11,8 @@
 - **[ApogeyVselennoy_v1.0.zip](https://github.com/nikitakozemir63-sketch/apogey-vselennoy/releases/download/v1.0/ApogeyVselennoy_v1.0.zip)** — архив с игрой, инструкцией и иконкой (рекомендуется);
 - [ApogeyVselennoy.exe](https://github.com/nikitakozemir63-sketch/apogey-vselennoy/releases/download/v1.0/ApogeyVselennoy.exe) — игра одним файлом;
 - [все релизы](https://github.com/nikitakozemir63-sketch/apogey-vselennoy/releases).
+
+Сайт игры: [Апогей Вселенной](https://nikitakozemir63-sketch.github.io/apogey-vselennoy/).
 
 Архив также лежит в репозитории: [`release/ApogeyVselennoy_v1.0.zip`](release/ApogeyVselennoy_v1.0.zip).
 
@@ -80,4 +82,5 @@ python build_release.py
 - `make_icon.py` — генератор иконки;
 - `space_shooter_icon.ico`, `space_shooter_icon.png` — иконки;
 - `RELEASE_README.txt` — инструкция для игрока внутри архива;
-- `requirements.txt` — зависимости (`pygame>=2.6`).
+- `requirements.txt` — зависимости (`pygame>=2.6`);
+- `site/` — статический сайт игры: лендинг, скриншоты и сборка для скачивания (`site/index.html`).
